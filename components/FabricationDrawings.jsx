@@ -421,283 +421,376 @@ export function ElbowFlatPattern({
 
   const angleRad = (a * Math.PI) / 180;
 
-  // Short Way: turning along width
-  // Long Way: turning along height
+  // Turning dimension along curvature is width, duct depth/height is height
   const turningSize = w;
-  const fixedSide = bendType === "long" ? w : h;
+  const fixedSide = h;
+  const rOuter = r + turningSize;
 
-  const innerArc = 2 * r;
-  const outerArc = angleRad * (r + turningSize);
+  const sCleat = 0.5; // 1/2" S-cleat on Cheek face ends
+  const cheekFlange = 0.25; // 1/4" Pittsburgh flange on Cheek curved edges
 
-  // ===== Drawing scale =====
-  const maxSectorBox = 250; // bounding box for a single curved piece
-  const maxRectWidth = 300;
-  const maxRectHeight = 100;
+  const driveCleat = 0.5; // 1/2" Drive-cleat on Throat & Heel face ends
+  const pocketAllowance = 1.0; // 1" Pittsburgh pockets on Throat & Heel lateral sides
 
-  const sectorScale = Math.min(
-    maxSectorBox / Math.max(r + turningSize, 1),
-    maxSectorBox / Math.max(r + turningSize, 1)
-  );
+  // Nominal arc / throat lengths
+  const throatSegLength = r > 0 ? r * Math.tan(angleRad / 2) : 0;
+  const innerArc = 2 * throatSegLength;
+  const outerArc = angleRad * rOuter;
 
-  const rectScale = Math.min(
-    maxRectWidth / Math.max(outerArc, 1),
-    maxRectHeight / Math.max(fixedSide, 1)
-  );
+  // Total fabrication dimensions
+  const totalThroatW = fixedSide + 2 * pocketAllowance;
+  const totalThroatL = innerArc + 2 * driveCleat;
 
-  const scale = Math.min(sectorScale, rectScale);
+  const totalHeelW = fixedSide + 2 * pocketAllowance;
+  const totalHeelL = outerArc + 2 * driveCleat;
 
-  const innerR = r * scale;
-  const outerR = (r + turningSize) * scale;
+  // Layout sizing
+  const cheekDim = rOuter + cheekFlange + sCleat;
+  const maxCheekBox = 260;
+  const cheekScale = Math.min(maxCheekBox / Math.max(cheekDim, 1), 12);
 
-  const innerRectW = innerArc * scale;
-  const outerRectW = outerArc * scale;
-  const rectH = fixedSide * scale;
+  const drawCheekDim = cheekDim * cheekScale;
 
-  // ===== SVG helpers =====
-  const polar = (cx, cy, radiusValue, deg) => {
-    const rad = ((deg - 90) * Math.PI) / 180;
-    return {
-      x: cx + radiusValue * Math.cos(rad),
-      y: cy + radiusValue * Math.sin(rad),
+  // Helper for Cheek 1 & 2 path with notches
+  function getCheekSvgData() {
+    // Solve ray at rOuter: 2*t^2 + 2*rOuter*f - (2*rOuter*f + f^2) = 0
+    const solveRay = (radiusVal, fVal) => {
+      const aCoeff = 2;
+      const bCoeff = 2 * radiusVal;
+      const cCoeff = -(2 * radiusVal * fVal + fVal * fVal);
+      return (-bCoeff + Math.sqrt(bCoeff * bCoeff - 4 * aCoeff * cCoeff)) / (2 * aCoeff);
     };
-  };
 
-  const makeSectorPath = (cx, cy, rInner, rOuter, startDeg, endDeg) => {
-    const outerStart = polar(cx, cy, rOuter, startDeg);
-    const outerEnd = polar(cx, cy, rOuter, endDeg);
-    const innerEnd = polar(cx, cy, rInner, endDeg);
-    const innerStart = polar(cx, cy, rInner, startDeg);
+    const cosA = Math.cos(angleRad);
+    const sinA = Math.sin(angleRad);
+    const tA = solveRay(rOuter, cheekFlange);
 
-    const largeArcFlag = endDeg - startDeg <= 180 ? 0 : 1;
+    const pHeelStart = { x: rOuter + tA, y: tA };
+    const pHeelEnd = {
+      x: (rOuter + tA) * cosA + tA * sinA,
+      y: (rOuter + tA) * sinA - tA * cosA,
+    };
 
-    return `
-      M ${outerStart.x} ${outerStart.y}
-      A ${rOuter} ${rOuter} 0 ${largeArcFlag} 1 ${outerEnd.x} ${outerEnd.y}
-      L ${innerEnd.x} ${innerEnd.y}
-      L ${innerEnd.x} ${innerEnd.y-rInner}
-      L ${innerEnd.x-rInner} ${innerEnd.y-rInner}
-      A ${rInner} ${rInner} 0 ${largeArcFlag} 0 ${innerStart.x} ${innerStart.y}
-      Z
-    `;
-  };
+    const pFace2Outer = { x: rOuter * cosA, y: rOuter * sinA };
+    const pFace2Inner = { x: r * cosA, y: r * sinA };
 
-  const sectorPath = makeSectorPath(0, 0, innerR, outerR, 0, a);
+    const pCleat1Start = { x: r + sCleat, y: -sCleat };
+    const pCleat1End = { x: rOuter - sCleat, y: -sCleat };
 
-  // ===== Layout positions =====
-  const sectorBoxX1 = 60;
-  const sectorBoxY1 = 90;
+    const pCleat2Start = {
+      x: (rOuter - sCleat) * cosA - sCleat * sinA,
+      y: (rOuter - sCleat) * sinA + sCleat * cosA,
+    };
+    const pCleat2End = {
+      x: (r + sCleat) * cosA - sCleat * sinA,
+      y: (r + sCleat) * sinA + sCleat * cosA,
+    };
 
-  const sectorBoxX2 = 360;
-  const sectorBoxY2 = 90;
+    let allPts = [];
+    let path = "";
+    let bendLines = [];
 
-  const rectX = 650;
-  const innerRectY = 110;
-  const outerRectY = 240;
+    if (r > 0) {
+      const tanHalf = Math.tan(angleRad / 2);
+      const pThroatInnerCorner = { x: r, y: r * tanHalf };
+      const pThroatBottom = { x: r - cheekFlange, y: cheekFlange };
+      const pThroatInnerFlange = { x: r - cheekFlange, y: (r - cheekFlange) * tanHalf };
+      const pThroatTop = {
+        x: (r - cheekFlange) * cosA + cheekFlange * sinA,
+        y: (r - cheekFlange) * sinA - cheekFlange * cosA,
+      };
+
+      allPts = [
+        pCleat1Start,
+        pCleat1End,
+        { x: rOuter, y: 0 },
+        pHeelStart,
+        pHeelEnd,
+        pFace2Outer,
+        pCleat2Start,
+        pCleat2End,
+        pFace2Inner,
+        pThroatTop,
+        pThroatInnerFlange,
+        pThroatInnerCorner,
+        pThroatBottom,
+        { x: r, y: 0 },
+      ];
+
+      const minX = Math.min(...allPts.map((p) => p.x));
+      const minY = Math.min(...allPts.map((p) => p.y));
+      const shiftX = -minX;
+      const shiftY = -minY;
+
+      const nPt = (p) => ({
+        x: (p.x + shiftX) * cheekScale,
+        y: (p.y + shiftY) * cheekScale,
+      });
+
+      path = [
+        `M ${nPt(pCleat1Start).x} ${nPt(pCleat1Start).y}`,
+        `L ${nPt(pCleat1End).x} ${nPt(pCleat1End).y}`,
+        `L ${nPt({ x: rOuter, y: 0 }).x} ${nPt({ x: rOuter, y: 0 }).y}`,
+        `L ${nPt(pHeelStart).x} ${nPt(pHeelStart).y}`,
+        `A ${(rOuter + cheekFlange) * cheekScale} ${(rOuter + cheekFlange) * cheekScale} 0 ${a > 180 ? 1 : 0} 1 ${nPt(pHeelEnd).x} ${nPt(pHeelEnd).y}`,
+        `L ${nPt(pFace2Outer).x} ${nPt(pFace2Outer).y}`,
+        `L ${nPt(pCleat2Start).x} ${nPt(pCleat2Start).y}`,
+        `L ${nPt(pCleat2End).x} ${nPt(pCleat2End).y}`,
+        `L ${nPt(pFace2Inner).x} ${nPt(pFace2Inner).y}`,
+        `L ${nPt(pThroatTop).x} ${nPt(pThroatTop).y}`,
+        `L ${nPt(pThroatInnerFlange).x} ${nPt(pThroatInnerFlange).y}`,
+        `L ${nPt(pThroatInnerCorner).x} ${nPt(pThroatInnerCorner).y}`,
+        `L ${nPt(pThroatInnerFlange).x} ${nPt(pThroatInnerFlange).y}`,
+        `L ${nPt(pThroatBottom).x} ${nPt(pThroatBottom).y}`,
+        `L ${nPt({ x: r, y: 0 }).x} ${nPt({ x: r, y: 0 }).y}`,
+        `Z`,
+      ].join(" ");
+
+      bendLines = [
+        // Cleat Face 1 (bottom)
+        {
+          x1: nPt({ x: r, y: 0 }).x,
+          y1: nPt({ x: r, y: 0 }).y,
+          x2: nPt({ x: rOuter, y: 0 }).x,
+          y2: nPt({ x: rOuter, y: 0 }).y,
+          color: "#94a3b8",
+        },
+        // Cleat Face 2 (angled)
+        {
+          x1: nPt(pFace2Inner).x,
+          y1: nPt(pFace2Inner).y,
+          x2: nPt(pFace2Outer).x,
+          y2: nPt(pFace2Outer).y,
+          color: "#94a3b8",
+        },
+        // Throat flange 1
+        {
+          x1: nPt({ x: r, y: 0 }).x,
+          y1: nPt({ x: r, y: 0 }).y,
+          x2: nPt(pThroatInnerCorner).x,
+          y2: nPt(pThroatInnerCorner).y,
+          color: "#059669",
+        },
+        // Throat flange 2
+        {
+          x1: nPt(pThroatInnerCorner).x,
+          y1: nPt(pThroatInnerCorner).y,
+          x2: nPt(pFace2Inner).x,
+          y2: nPt(pFace2Inner).y,
+          color: "#059669",
+        },
+      ];
+    } else {
+      // Zero radius sharp throat
+      allPts = [
+        pCleat1Start,
+        pCleat1End,
+        { x: rOuter, y: 0 },
+        pHeelStart,
+        pHeelEnd,
+        pFace2Outer,
+        pCleat2Start,
+        pCleat2End,
+        { x: 0, y: 0 },
+      ];
+
+      const minX = Math.min(...allPts.map((p) => p.x));
+      const minY = Math.min(...allPts.map((p) => p.y));
+      const shiftX = -minX;
+      const shiftY = -minY;
+
+      const nPt = (p) => ({
+        x: (p.x + shiftX) * cheekScale,
+        y: (p.y + shiftY) * cheekScale,
+      });
+
+      path = [
+        `M ${nPt(pCleat1Start).x} ${nPt(pCleat1Start).y}`,
+        `L ${nPt(pCleat1End).x} ${nPt(pCleat1End).y}`,
+        `L ${nPt({ x: rOuter, y: 0 }).x} ${nPt({ x: rOuter, y: 0 }).y}`,
+        `L ${nPt(pHeelStart).x} ${nPt(pHeelStart).y}`,
+        `A ${(rOuter + cheekFlange) * cheekScale} ${(rOuter + cheekFlange) * cheekScale} 0 ${a > 180 ? 1 : 0} 1 ${nPt(pHeelEnd).x} ${nPt(pHeelEnd).y}`,
+        `L ${nPt(pFace2Outer).x} ${nPt(pFace2Outer).y}`,
+        `L ${nPt(pCleat2Start).x} ${nPt(pCleat2Start).y}`,
+        `L ${nPt(pCleat2End).x} ${nPt(pCleat2End).y}`,
+        `L ${nPt({ x: 0, y: 0 }).x} ${nPt({ x: 0, y: 0 }).y}`,
+        `Z`,
+      ].join(" ");
+
+      bendLines = [
+        {
+          x1: nPt({ x: 0, y: 0 }).x,
+          y1: nPt({ x: 0, y: 0 }).y,
+          x2: nPt({ x: rOuter, y: 0 }).x,
+          y2: nPt({ x: rOuter, y: 0 }).y,
+          color: "#94a3b8",
+        },
+        {
+          x1: nPt({ x: 0, y: 0 }).x,
+          y1: nPt({ x: 0, y: 0 }).y,
+          x2: nPt(pFace2Outer).x,
+          y2: nPt(pFace2Outer).y,
+          color: "#94a3b8",
+        },
+      ];
+    }
+
+    return { path, bendLines };
+  }
+
+  const cheekData = getCheekSvgData();
+
+  // Helper for Throat & Heel flat panels with notches
+  function getNotchedPlateSvg(plateW, plateL, pAllowance, cNotch, drawScale) {
+    const p = pAllowance * drawScale;
+    const n = cNotch * drawScale;
+    const bW = (plateW - 2 * pAllowance) * drawScale;
+    const totalW = plateW * drawScale;
+    const totalH = plateL * drawScale;
+
+    const path = [
+      `M ${p + n} 0`,
+      `L ${p + bW - n} 0`,
+      `L ${p + bW} ${n}`,
+      `L ${totalW} ${n + p}`,
+      `L ${totalW} ${totalH - n - p}`,
+      `L ${p + bW} ${totalH - n}`,
+      `L ${p + bW - n} ${totalH}`,
+      `L ${p + n} ${totalH}`,
+      `L ${p} ${totalH - n}`,
+      `L 0 ${totalH - n - p}`,
+      `L 0 ${n + p}`,
+      `L ${p} ${n}`,
+      `Z`,
+    ].join(" ");
+
+    const bendLines = [
+      // Left Pittsburgh pocket
+      { x1: p, y1: n, x2: p, y2: totalH - n, color: "#2563eb" },
+      // Right Pittsburgh pocket
+      { x1: p + bW, y1: n, x2: p + bW, y2: totalH - n, color: "#2563eb" },
+      // Top Drive-cleat
+      { x1: p, y1: n, x2: p + bW, y2: n, color: "#94a3b8" },
+      // Bottom Drive-cleat
+      { x1: p, y1: totalH - n, x2: p + bW, y2: totalH - n, color: "#94a3b8" },
+    ];
+
+    return { path, bendLines, totalW, totalH, bW, p, n };
+  }
+
+  // Rect plates layout scale
+  const maxPlateW = 140;
+  const maxPlateH = 170;
+  const plateScale = Math.min(
+    maxPlateW / Math.max(totalHeelW, 1),
+    maxPlateH / Math.max(totalHeelL, 1),
+    12
+  );
+
+  const throatData = getNotchedPlateSvg(totalThroatW, totalThroatL, pocketAllowance, driveCleat, plateScale);
+  const heelData = getNotchedPlateSvg(totalHeelW, totalHeelL, pocketAllowance, driveCleat, plateScale);
+
+  // Position offsets
+  const cheek1X = 40;
+  const cheek1Y = 100;
+  const cheek2X = 350;
+  const cheek2Y = 100;
+
+  const throatX = 660;
+  const throatY = 120;
+  const heelX = 840;
+  const heelY = 120;
 
   return (
     <div className={className}>
       <svg
-        viewBox="0 0 980 430"
-        className="w-full h-auto border rounded-xl bg-white"
+        viewBox="0 0 1020 480"
+        className="w-full h-auto border rounded-xl bg-white shadow-xs"
       >
-        <text x="30" y="26" fontSize="18" fontWeight="600" fill="#111827">
+        <text x="30" y="28" fontSize="18" fontWeight="600" fill="#111827">
           Elbow Flat Pattern
         </text>
 
-        <text x="30" y="64" fontSize="12" fill="#4B5563">
+        <text x="30" y="52" fontSize="12" fill="#4B5563">
           Angle = {a}°, Radius = {toInchesFraction(r)}, Width = {toInchesFraction(w)}, Height = {toInchesFraction(h)}, Bend Type ={" "}
           {bendType === "long" ? "Long Way" : "Short Way"}
         </text>
 
-        {/* ===== Curved piece 1 ===== */}
-        <g transform={`translate(${sectorBoxX1 + 80}, ${sectorBoxY1 + outerR})`}>
-          <path
-            d={sectorPath}
-            fill="#F9FAFB"
-            stroke="#111827"
-            strokeWidth="2"
-          />
+        <text x="30" y="70" fontSize="12" fill="#4B5563">
+          Allowances: 1/2″ S-Cleat (Cheek faces), 1/4″ Pittsburgh flange (Cheek curves), 1/2″ Drive-Cleat &amp; 1″ Pittsburgh pockets (Throat &amp; Heel)
+        </text>
+
+        {/* ===== Cheek 1 ===== */}
+        <g transform={`translate(${cheek1X}, ${cheek1Y})`}>
+          <path d={cheekData.path} fill="#F9FAFB" stroke="#111827" strokeWidth="2" strokeLinejoin="round" />
+          {cheekData.bendLines.map((bl, i) => (
+            <line key={i} x1={bl.x1} y1={bl.y1} x2={bl.x2} y2={bl.y2} stroke={bl.color} strokeWidth="1.5" strokeDasharray="4 3" />
+          ))}
+          <text x={120} y={130} textAnchor="middle" fontSize="14" fontWeight="600" fill="#111827">
+            Cheek 1
+          </text>
         </g>
 
-        <text
-          x={sectorBoxX1 }
-          y={sectorBoxY1 + outerR + 30}
-          textAnchor="middle"
-          fontSize="14"
-          fontWeight="600"
-          fill="#111827"
-        >
-          Side Piece 1
-        </text>
-
-        <text
-          x={sectorBoxX1 - 40}
-          y={sectorBoxY1 + 10}
-          fontSize="13"
-          fill="#B91C1C"
-        >
-         Outer R = {toInchesFraction(r + turningSize) || "-"}
-        </text>
-
-        <text
-          x={sectorBoxX1  - 30}
-          y={sectorBoxY1 + outerR - 20}
-          fontSize="13"
-          fill="#B91C1C"
-        >
-          Inner R = {toInchesFraction(r) || "-"}
-        </text>
-
-        <text
-          x={sectorBoxX1  + 60}
-          y={sectorBoxY1 + outerR - 10}
-          fontSize="13"
-          fill="#111827"
-        >
-          {a}°
-        </text>
-
-        <text
-          x={sectorBoxX1 + innerR + 70}
-          y={sectorBoxY1 + outerR + 35}
-          fontSize="13"
-          fill="#111827"
-        >
-          Turning Size = {toInchesFraction(turningSize) || "-"}
-        </text>
-
-        {/* ===== Curved piece 2 ===== */}
-        <g transform={`translate(${sectorBoxX2 + 60}, ${sectorBoxY2 + outerR})`}>
-          <path
-            d={sectorPath}
-            fill="#F3F4F6"
-            stroke="#111827"
-            strokeWidth="2"
-          />
+        {/* ===== Cheek 2 ===== */}
+        <g transform={`translate(${cheek2X}, ${cheek2Y})`}>
+          <path d={cheekData.path} fill="#F3F4F6" stroke="#111827" strokeWidth="2" strokeLinejoin="round" />
+          {cheekData.bendLines.map((bl, i) => (
+            <line key={i} x1={bl.x1} y1={bl.y1} x2={bl.x2} y2={bl.y2} stroke={bl.color} strokeWidth="1.5" strokeDasharray="4 3" />
+          ))}
+          <text x={120} y={130} textAnchor="middle" fontSize="14" fontWeight="600" fill="#111827">
+            Cheek 2
+          </text>
         </g>
 
-        <text
-          x={sectorBoxX2 }
-          y={sectorBoxY2 + outerR + 30}
-          textAnchor="middle"
-          fontSize="14"
-          fontWeight="600"
-          fill="#111827"
-        >
-          Side Piece 2
-        </text>
+        {/* ===== Throat (Inner Side) ===== */}
+        {r > 0 && (
+          <g transform={`translate(${throatX}, ${throatY})`}>
+            <path d={throatData.path} fill="#F9FAFB" stroke="#111827" strokeWidth="2" strokeLinejoin="round" />
+            {throatData.bendLines.map((bl, i) => (
+              <line key={i} x1={bl.x1} y1={bl.y1} x2={bl.x2} y2={bl.y2} stroke={bl.color} strokeWidth="1.5" strokeDasharray="4 3" />
+            ))}
+            {/* Center bend */}
+            <line
+              x1={throatData.p}
+              y1={(throatSegLength + driveCleat) * plateScale}
+              x2={throatData.p + throatData.bW}
+              y2={(throatSegLength + driveCleat) * plateScale}
+              stroke="#dc2626"
+              strokeWidth="1.5"
+              strokeDasharray="4 3"
+            />
+            <text x={throatData.totalW / 2} y={-14} textAnchor="middle" fontSize="13" fontWeight="600" fill="#111827">
+              Throat (Inner)
+            </text>
+            <text x={throatData.totalW / 2} y={throatData.totalH + 18} textAnchor="middle" fontSize="11" fill="#4B5563">
+              {toInchesFraction(totalThroatW)} × {toInchesFraction(totalThroatL)}
+            </text>
+          </g>
+        )}
 
-        <text
-          x={sectorBoxX2 - 50}
-          y={sectorBoxY2 + 10}
-          fontSize="13"
-          fill="#B91C1C"
-        >
-          Outer R = {toInchesFraction(r + turningSize) || "-"}
-        </text>
+        {/* ===== Heel (Outer Side) ===== */}
+        <g transform={`translate(${heelX}, ${heelY})`}>
+          <path d={heelData.path} fill="#F3F4F6" stroke="#111827" strokeWidth="2" strokeLinejoin="round" />
+          {heelData.bendLines.map((bl, i) => (
+            <line key={i} x1={bl.x1} y1={bl.y1} x2={bl.x2} y2={bl.y2} stroke={bl.color} strokeWidth="1.5" strokeDasharray="4 3" />
+          ))}
+          <text x={heelData.totalW / 2} y={-14} textAnchor="middle" fontSize="13" fontWeight="600" fill="#111827">
+            Heel (Outer)
+          </text>
+          <text x={heelData.totalW / 2} y={heelData.totalH + 18} textAnchor="middle" fontSize="11" fill="#4B5563">
+            {toInchesFraction(totalHeelW)} × {toInchesFraction(totalHeelL)}
+          </text>
+        </g>
 
-        <text
-          x={sectorBoxX2 - 30}
-          y={sectorBoxY2 + outerR - 20 }
-          fontSize="13"
-          fill="#B91C1C"
-        >
-          Inner R = {toInchesFraction(r) || "-"}
+        {/* Dimension Summary */}
+        <text x="30" y="420" fontSize="12" fill="#374151">
+          Cheeks (2 pcs): Outer R = {toInchesFraction(rOuter)} (+1/4″ flange), Inner R = {toInchesFraction(r)} (+1/4″ flange), Face Ends = {toInchesFraction(turningSize)} (+1/2″ S-Cleat)
         </text>
-
-        <text
-          x={sectorBoxX2 + 60}
-          y={sectorBoxY2 + outerR - 10}
-          fontSize="13"
-          fill="#111827"
-        >
-          {a}°
+        <text x="30" y="440" fontSize="12" fill="#374151">
+          Throat: {r > 0 ? `Cut Size = ${toInchesFraction(totalThroatW)} × ${toInchesFraction(totalThroatL)} (Body: ${toInchesFraction(fixedSide)} × ${toInchesFraction(innerArc)} with ${a}° center bend)` : "Zero-radius sharp throat (no throat piece)"}
         </text>
-
-        <text
-          x={sectorBoxX2 + innerR + 70}
-          y={sectorBoxY2 + outerR + 35}
-          fontSize="13"
-          fill="#111827"
-        >
-          Turning Size = {toInchesFraction(turningSize) || "-"}
-        </text>
-
-        {/* ===== Inner rectangle ===== */}
-        <rect
-          x={rectX + 20}
-          y={innerRectY}
-          width={innerRectW}
-          height={rectH}
-          fill="#F9FAFB"
-          stroke="#111827"
-          strokeWidth="2"
-        />
-
-        <text
-          x={rectX + innerRectW / 2 + 20}
-          y={innerRectY - 10}
-          textAnchor="middle"
-          fontSize="14"
-          fontWeight="600"
-          fill="#111827"
-        >
-          Inner Side
-        </text>
-
-        <text
-          x={rectX + innerRectW / 2 + 20}
-          y={innerRectY + rectH / 2}
-          textAnchor="middle"
-          fontSize="14"
-          fontWeight="700"
-          fill="#B91C1C"
-        >
-          {innerArc ? toInchesFraction(innerArc) : "-"} × {toInchesFraction(h) || "-"}
-        </text>
-
-        {/* ===== Outer rectangle ===== */}
-        <rect
-          x={rectX}
-          y={outerRectY}
-          width={outerRectW}
-          height={rectH}
-          fill="#F3F4F6"
-          stroke="#111827"
-          strokeWidth="2"
-        />
-
-        <text
-          x={rectX + outerRectW / 2}
-          y={outerRectY - 10}
-          textAnchor="middle"
-          fontSize="14"
-          fontWeight="600"
-          fill="#111827"
-        >
-          Outer Side
-        </text>
-
-        <text
-          x={rectX + outerRectW / 2}
-          y={outerRectY + rectH / 2}
-          textAnchor="middle"
-          fontSize="14"
-          fontWeight="700"
-          fill="#B91C1C"
-        >
-          {outerArc ? toInchesFraction(outerArc) : "-"} × {toInchesFraction(h) || "-"}
-        </text>
-
-        {/* Summary */}
-        <text x="30" y="380" fontSize="13" fill="#374151">
-          Inner Arc = {innerArc ? toInchesFraction(innerArc) : "-"}
-        </text>
-        <text x="30" y="398" fontSize="13" fill="#374151">
-          Outer Arc = {outerArc ? toInchesFraction(outerArc) : "-"}
-        </text>
-        <text x="30" y="416" fontSize="13" fill="#374151">
-          Fixed Side = {toInchesFraction(fixedSide) || "-"}
+        <text x="30" y="460" fontSize="12" fill="#374151">
+          Heel: Cut Size = {toInchesFraction(totalHeelW)} × {toInchesFraction(totalHeelL)} (Body: {toInchesFraction(fixedSide)} × {toInchesFraction(outerArc)})
         </text>
       </svg>
     </div>
@@ -1250,14 +1343,28 @@ export function OffsetFlatPattern({
   const l = Number(length) || 0;
   const o = Number(offset) || 0;
 
-  const trueLength = (4 * Math.sqrt(l ** 2 + o ** 2) - l) / 3 ;
+  const trueLength = (4 * Math.sqrt(l ** 2 + o ** 2) - l) / 3;
 
-  const maxPanelWidth = 260;
+  const isHorizontalOffset = direction === "right" || direction === "left";
+  const offsetDim = isHorizontalOffset ? w : h;
+  const fixedDim = isHorizontalOffset ? h : w;
+
+  const sCleat = 0.5; // 1/2" S-cleat on face ends
+  const flangeAllowance = 0.25; // 1/4" Pittsburgh flange on S-Curve curved sides
+  const pocketAllowance = 1.0; // 1" Pittsburgh pockets on Flat lateral sides
+
+  const totalFlatW = fixedDim + 2 * pocketAllowance;
+  const totalFlatL = trueLength + 2 * sCleat;
+
+  const totalSCurveW = offsetDim + 2 * flangeAllowance;
+  const totalSCurveL = l + 2 * sCleat;
+
+  const maxPanelWidth = 240;
   const maxPanelHeight = 140;
 
   const scale = Math.min(
-    maxPanelWidth / Math.max(w, h, 1),
-    maxPanelHeight / Math.max(trueLength, 1)
+    maxPanelWidth / Math.max(totalFlatW, totalSCurveW, 1),
+    maxPanelHeight / Math.max(totalFlatL, 1)
   );
 
   const drawW = w * scale;
@@ -1266,26 +1373,63 @@ export function OffsetFlatPattern({
   const drawO = Math.abs(o) * scale;
 
   const startX = 450;
-  const startY = 110;
+  const startY = 100;
   const gapX = 70;
-  const gapY = 90;
+  const gapY = 80;
 
-  function rectPanel(x, y, panelWidth, panelHeight, label, realWidth, realHeight, fill) {
+  function notchedFlatPanel(x, y, bodyWidth, bodyLength, label, fill) {
+    const p = pocketAllowance * scale;
+    const n = sCleat * scale;
+    const bW = bodyWidth * scale;
+    const totalW = (bodyWidth + 2 * pocketAllowance) * scale;
+    const totalH = (bodyLength + 2 * sCleat) * scale;
+
+    const path = [
+      `M ${p + n} 0`,
+      `L ${p + bW - n} 0`,
+      `L ${p + bW} ${n}`,
+      `L ${totalW} ${n + p}`,
+      `L ${totalW} ${totalH - n - p}`,
+      `L ${p + bW} ${totalH - n}`,
+      `L ${p + bW - n} ${totalH}`,
+      `L ${p + n} ${totalH}`,
+      `L ${p} ${totalH - n}`,
+      `L 0 ${totalH - n - p}`,
+      `L 0 ${n + p}`,
+      `L ${p} ${n}`,
+      `Z`,
+    ].join(" ");
+
+    const bendLines = [
+      // Left Pittsburgh pocket (1")
+      { x1: p, y1: n, x2: p, y2: totalH - n, color: "#2563eb" },
+      // Right Pittsburgh pocket (1")
+      { x1: p + bW, y1: n, x2: p + bW, y2: totalH - n, color: "#2563eb" },
+      // Top S-cleat (1/2")
+      { x1: p, y1: n, x2: p + bW, y2: n, color: "#94a3b8" },
+      // Bottom S-cleat (1/2")
+      { x1: p, y1: totalH - n, x2: p + bW, y2: totalH - n, color: "#94a3b8" },
+    ];
+
     return (
-      <g key={label}>
-        <rect
-          x={x}
-          y={y}
-          width={panelWidth}
-          height={panelHeight}
-          fill={fill}
-          stroke="#111827"
-          strokeWidth="2"
-        />
+      <g key={label} transform={`translate(${x}, ${y})`}>
+        <path d={path} fill={fill} stroke="#111827" strokeWidth="2" strokeLinejoin="round" />
+        {bendLines.map((bl, i) => (
+          <line
+            key={i}
+            x1={bl.x1}
+            y1={bl.y1}
+            x2={bl.x2}
+            y2={bl.y2}
+            stroke={bl.color}
+            strokeWidth="1.5"
+            strokeDasharray="4 3"
+          />
+        ))}
 
         <text
-          x={x + panelWidth / 2}
-          y={y - 12}
+          x={totalW / 2}
+          y={-12}
           textAnchor="middle"
           fontSize="14"
           fontWeight="600"
@@ -1295,33 +1439,34 @@ export function OffsetFlatPattern({
         </text>
 
         <text
-          x={x + panelWidth / 2}
-          y={y - 28}
+          x={totalW / 2}
+          y={totalH + 18}
           textAnchor="middle"
-          fontSize="12"
-          fill="#B91C1C"
+          fontSize="11"
+          fill="#4B5563"
         >
-          {toInchesFraction(realWidth)}
+          {toInchesFraction(bodyWidth + 2 * pocketAllowance)} × {toInchesFraction(bodyLength + 2 * sCleat)}
         </text>
-
         <text
-          x={x + panelWidth + 12}
-          y={y + panelHeight / 2}
-          fontSize="12"
-          fill="#1F2937"
+          x={totalW / 2}
+          y={totalH + 32}
+          textAnchor="middle"
+          fontSize="10"
+          fill="#6B7280"
         >
-          {toInchesFraction(realHeight)}
+          (Body: {toInchesFraction(bodyWidth)} × {toInchesFraction(bodyLength)})
         </text>
       </g>
     );
   }
 
   function drawExtensionPoint(p1, p2, distanceInInches, scale) {
+    if (!Number.isFinite(distanceInInches)) return null;
     const dx = p2.x - p1.x;
     const dy = p2.y - p1.y;
 
     const length = Math.sqrt(dx * dx + dy * dy);
-    if (length === 0) return null;
+    if (!length || !Number.isFinite(length)) return null;
 
     const ux = dx / length;
     const uy = dy / length;
@@ -1334,86 +1479,113 @@ export function OffsetFlatPattern({
     const pointX = midX + ux * dist;
     const pointY = midY + uy * dist;
 
+    if (!Number.isFinite(pointX) || !Number.isFinite(pointY)) return null;
+
     return { x: pointX, y: pointY };
   }
 
   // Vertical S-panel:
   // top width = bottom width = panelWidth
-  // left and right edges are S-curves
+  // left and right edges are S-curves with 1/4" Pittsburgh flanges and 45° miters
+  // top and bottom faces have 1/2" S-cleats with 45° miters
   function verticalSCurvePanel(x, y, panelWidth, panelHeight, shift, label, realWidth, realHeight, fill) {
     const c1 = panelHeight * 0.4;
     const c2 = panelHeight * 0.6;
+    const n = sCleat * scale;
+    const f = flangeAllowance * scale;
+
+    const hasShift = Math.abs(shift) > 0.001;
+    const rp = hasShift ? (shift ** 2 + (l * scale) ** 2) / (4 * shift) : null;
 
     const p1 = { x: x, y: y };
     const p2 = { x: x + panelWidth, y: y };
     const p3 = { x: x - shift, y: y + panelHeight };
     const p4 = { x: x - shift + panelWidth, y: y + panelHeight };
-    const rp = (shift**2 + (l*scale)**2)/(4*shift);
 
-    const extensionPoint1 = drawExtensionPoint(p1, p2, -rp, scale);
-    const extensionPoint2 = drawExtensionPoint(p3, p4, rp, scale);
+    const extensionPoint1 = rp !== null && Number.isFinite(rp) ? drawExtensionPoint(p1, p2, -rp, scale) : null;
+    const extensionPoint2 = rp !== null && Number.isFinite(rp) ? drawExtensionPoint(p3, p4, rp, scale) : null;
 
     const path = `
-      M ${x} ${y}
+      M ${x + n} ${y - n}
+      L ${x + panelWidth - n} ${y - n}
       L ${x + panelWidth} ${y}
-      C ${x + panelWidth + 0.1*shift} ${y + c1},
-        ${x + panelWidth - 1.1*shift} ${y + c2},
-        ${x + panelWidth - shift} ${y + panelHeight}
+      L ${x + panelWidth + f} ${y + f}
+      C ${x + panelWidth + f + 0.1 * shift} ${y + c1},
+        ${x + panelWidth + f - 1.1 * shift} ${y + c2},
+        ${x - shift + panelWidth + f} ${y + panelHeight - f}
+      L ${x - shift + panelWidth} ${y + panelHeight}
+      L ${x - shift + panelWidth - n} ${y + panelHeight + n}
+      L ${x - shift + n} ${y + panelHeight + n}
       L ${x - shift} ${y + panelHeight}
-      C ${x - 1.1*shift} ${y + c2},
-        ${x + 0.1*shift} ${y + c1},
-        ${x} ${y}
+      L ${x - shift - f} ${y + panelHeight - f}
+      C ${x - shift - f - 1.1 * shift} ${y + c2},
+        ${x - f + 0.1 * shift} ${y + c1},
+        ${x - f} ${y + f}
+      L ${x} ${y}
       Z
     `;
 
     return (
       <g key={label}>
-        <path d={path} fill={fill} stroke="#111827" strokeWidth="2" />
+        <path d={path} fill={fill} stroke="#111827" strokeWidth="2" strokeLinejoin="round" />
         
-        {extensionPoint1 && (
-            <circle
-                cx={extensionPoint1.x}
-                cy={extensionPoint1.y}
-                r={3}
-                fill="blue"
-            />
+        {/* Top S-cleat bend line */}
+        <line x1={x} y1={y} x2={x + panelWidth} y2={y} stroke="#94a3b8" strokeWidth="1.5" strokeDasharray="4 3" />
+        {/* Bottom S-cleat bend line */}
+        <line x1={x - shift} y1={y + panelHeight} x2={x - shift + panelWidth} y2={y + panelHeight} stroke="#94a3b8" strokeWidth="1.5" strokeDasharray="4 3" />
+        {/* Left curve bend line */}
+        <path
+          d={`M ${x} ${y} C ${x + 0.1 * shift} ${y + c1}, ${x - 1.1 * shift} ${y + c2}, ${x - shift} ${y + panelHeight}`}
+          fill="none"
+          stroke="#059669"
+          strokeWidth="1.5"
+          strokeDasharray="4 3"
+        />
+        {/* Right curve bend line */}
+        <path
+          d={`M ${x + panelWidth} ${y} C ${x + panelWidth + 0.1 * shift} ${y + c1}, ${x + panelWidth - 1.1 * shift} ${y + c2}, ${x - shift + panelWidth} ${y + panelHeight}`}
+          fill="none"
+          stroke="#059669"
+          strokeWidth="1.5"
+          strokeDasharray="4 3"
+        />
+
+        {extensionPoint1 && Number.isFinite(extensionPoint1.x) && Number.isFinite(extensionPoint1.y) && (
+          <circle cx={extensionPoint1.x} cy={extensionPoint1.y} r={3} fill="blue" />
         )}
 
-        {extensionPoint2 && (
-            <circle
-                cx={extensionPoint2.x}
-                cy={extensionPoint2.y}
-                r={3}
-                fill="blue"
-            />
+        {extensionPoint2 && Number.isFinite(extensionPoint2.x) && Number.isFinite(extensionPoint2.y) && (
+          <circle cx={extensionPoint2.x} cy={extensionPoint2.y} r={3} fill="blue" />
         )}
 
-        {extensionPoint1 && extensionPoint2 && (
-            <line
-                x1={extensionPoint1.x}
-                y1={extensionPoint1.y}
-                x2={extensionPoint2.x}
-                y2={extensionPoint2.y}
-                stroke="red"
-                strokeWidth="2"
-            />
+        {extensionPoint1 && extensionPoint2 && Number.isFinite(extensionPoint1.x) && Number.isFinite(extensionPoint1.y) && Number.isFinite(extensionPoint2.x) && Number.isFinite(extensionPoint2.y) && (
+          <line
+            x1={extensionPoint1.x}
+            y1={extensionPoint1.y}
+            x2={extensionPoint2.x}
+            y2={extensionPoint2.y}
+            stroke="red"
+            strokeWidth="2"
+          />
         )}
 
-        <text
-          x={x - 100}
-          y={y + 50}
-          textAnchor="middle"
-          fontSize="14"
-          fontWeight="400"
-          fill="#111827"
-        >
-            <tspan x={x - 100} dy="0">Radius point {toInchesFraction(Math.abs(rp)/scale)}</tspan>
+        {hasShift && rp !== null && Number.isFinite(rp) && scale > 0 && (
+          <text
+            x={x - 100}
+            y={y + 50}
+            textAnchor="middle"
+            fontSize="14"
+            fontWeight="400"
+            fill="#111827"
+          >
+            <tspan x={x - 100} dy="0">Radius point {toInchesFraction(Math.abs(rp) / scale)}</tspan>
             <tspan x={x - 100} dy="1.2em">from the center line</tspan>
-        </text>
+          </text>
+        )}
 
         <text
           x={x + panelWidth / 2}
-          y={y - 12}
+          y={y - 14}
           textAnchor="middle"
           fontSize="14"
           fontWeight="600"
@@ -1424,21 +1596,22 @@ export function OffsetFlatPattern({
 
         <text
           x={x + panelWidth / 2}
-          y={y - 28}
+          y={y + panelHeight + 20}
           textAnchor="middle"
-          fontSize="12"
-          fill="#B91C1C"
+          fontSize="11"
+          fill="#4B5563"
         >
-          {toInchesFraction(realWidth)}
+          {toInchesFraction(realWidth + 2 * flangeAllowance)} × {toInchesFraction(realHeight + 2 * sCleat)}
         </text>
 
         <text
-          x={x + panelWidth + Math.abs(shift) + 12}
-          y={y + panelHeight / 2}
-          fontSize="12"
-          fill="#1F2937"
+          x={x + panelWidth / 2}
+          y={y + panelHeight + 34}
+          textAnchor="middle"
+          fontSize="10"
+          fill="#6B7280"
         >
-          {toInchesFraction(realHeight)}
+          (Body: {toInchesFraction(realWidth)} × {toInchesFraction(realHeight)})
         </text>
       </g>
     );
@@ -1446,80 +1619,105 @@ export function OffsetFlatPattern({
 
   // Horizontal S-panel:
   // left height = right height = panelHeight
-  // top and bottom edges are S-curves
+  // top and bottom edges are S-curves with 1/4" Pittsburgh flanges and 45° miters
+  // left and right faces have 1/2" S-cleats with 45° miters
   function horizontalSCurvePanel(x, y, panelWidth, panelHeight, shift, label, realWidth, realHeight, fill) {
     const c1 = panelWidth * 0.4;
     const c2 = panelWidth * 0.6;
+    const n = sCleat * scale;
+    const f = flangeAllowance * scale;
 
-    const p1 = { x: x, y: y };
-    const p2 = { x: x + panelWidth, y: y };
-    const p3 = { x: x - shift, y: y + panelHeight };
-    const p4 = { x: x - shift + panelWidth, y: y + panelHeight };
-    const rp = (shift**2 + (l*scale)**2)/(4*shift);
+    const hasShift = Math.abs(shift) > 0.001;
+    const rp = hasShift ? (shift ** 2 + (l * scale) ** 2) / (4 * shift) : null;
 
-    const extensionPoint1 = {x:x + panelWidth, y: y + panelHeight/2 - shift + rp};
-    const extensionPoint2 = {x:x , y: y + panelHeight/2 - rp};
+    const extensionPoint1 = rp !== null && Number.isFinite(rp)
+      ? { x: x + panelWidth, y: y + panelHeight / 2 - shift + rp }
+      : null;
+    const extensionPoint2 = rp !== null && Number.isFinite(rp)
+      ? { x: x, y: y + panelHeight / 2 - rp }
+      : null;
 
     const path = `
-      M ${x} ${y}
-      C ${x + c1} ${y + 0.1*shift},
-        ${x + c2} ${y - 1.1*shift},
-        ${x + panelWidth} ${y - shift}
+      M ${x - n} ${y + n}
+      L ${x} ${y}
+      L ${x + f} ${y - f}
+      C ${x + c1} ${y - f + 0.1 * shift},
+        ${x + c2} ${y - f - 1.1 * shift},
+        ${x + panelWidth - f} ${y - shift - f}
+      L ${x + panelWidth} ${y - shift}
+      L ${x + panelWidth + n} ${y - shift + n}
+      L ${x + panelWidth + n} ${y + panelHeight - shift - n}
       L ${x + panelWidth} ${y + panelHeight - shift}
-      C ${x + c2} ${y + panelHeight - 1.1*shift},
-        ${x + c1} ${y + panelHeight + 0.1*shift},
-        ${x} ${y + panelHeight}
+      L ${x + panelWidth - f} ${y + panelHeight - shift + f}
+      C ${x + c2} ${y + panelHeight + f - 1.1 * shift},
+        ${x + c1} ${y + panelHeight + f + 0.1 * shift},
+        ${x + f} ${y + panelHeight + f}
+      L ${x} ${y + panelHeight}
+      L ${x - n} ${y + panelHeight - n}
       Z
     `;
 
     return (
       <g key={label}>
-        <path d={path} fill={fill} stroke="#111827" strokeWidth="2" />
+        <path d={path} fill={fill} stroke="#111827" strokeWidth="2" strokeLinejoin="round" />
         
-        {extensionPoint1 && (
-            <circle
-                cx={extensionPoint1.x}
-                cy={extensionPoint1.y}
-                r={3}
-                fill="blue"
-            />
+        {/* Left S-cleat bend line */}
+        <line x1={x} y1={y} x2={x} y2={y + panelHeight} stroke="#94a3b8" strokeWidth="1.5" strokeDasharray="4 3" />
+        {/* Right S-cleat bend line */}
+        <line x1={x + panelWidth} y1={y - shift} x2={x + panelWidth} y2={y + panelHeight - shift} stroke="#94a3b8" strokeWidth="1.5" strokeDasharray="4 3" />
+        {/* Top curve bend line */}
+        <path
+          d={`M ${x} ${y} C ${x + c1} ${y + 0.1 * shift}, ${x + c2} ${y - 1.1 * shift}, ${x + panelWidth} ${y - shift}`}
+          fill="none"
+          stroke="#059669"
+          strokeWidth="1.5"
+          strokeDasharray="4 3"
+        />
+        {/* Bottom curve bend line */}
+        <path
+          d={`M ${x} ${y + panelHeight} C ${x + c2} ${y + panelHeight - 1.1 * shift}, ${x + c1} ${y + panelHeight + 0.1 * shift}, ${x} ${y + panelHeight}`}
+          fill="none"
+          stroke="#059669"
+          strokeWidth="1.5"
+          strokeDasharray="4 3"
+        />
+
+        {extensionPoint1 && Number.isFinite(extensionPoint1.x) && Number.isFinite(extensionPoint1.y) && (
+          <circle cx={extensionPoint1.x} cy={extensionPoint1.y} r={3} fill="blue" />
         )}
 
-        {extensionPoint2 && (
-            <circle
-                cx={extensionPoint2.x}
-                cy={extensionPoint2.y}
-                r={3}
-                fill="blue"
-            />
+        {extensionPoint2 && Number.isFinite(extensionPoint2.x) && Number.isFinite(extensionPoint2.y) && (
+          <circle cx={extensionPoint2.x} cy={extensionPoint2.y} r={3} fill="blue" />
         )}
 
-        {extensionPoint1 && extensionPoint2 && (
-            <line
-                x1={extensionPoint1.x}
-                y1={extensionPoint1.y}
-                x2={extensionPoint2.x}
-                y2={extensionPoint2.y}
-                stroke="red"
-                strokeWidth="2"
-            />
+        {extensionPoint1 && extensionPoint2 && Number.isFinite(extensionPoint1.x) && Number.isFinite(extensionPoint1.y) && Number.isFinite(extensionPoint2.x) && Number.isFinite(extensionPoint2.y) && (
+          <line
+            x1={extensionPoint1.x}
+            y1={extensionPoint1.y}
+            x2={extensionPoint2.x}
+            y2={extensionPoint2.y}
+            stroke="red"
+            strokeWidth="2"
+          />
         )}
 
-        <text
-          x={x + 250}
-          y={y + 50}
-          textAnchor="middle"
-          fontSize="14"
-          fontWeight="400"
-          fill="#111827"
-        >
-            <tspan x={x + 250} dy="0">Radius point {toInchesFraction(Math.abs(rp)/scale)}</tspan>
+        {hasShift && rp !== null && Number.isFinite(rp) && scale > 0 && (
+          <text
+            x={x + 250}
+            y={y + 50}
+            textAnchor="middle"
+            fontSize="14"
+            fontWeight="400"
+            fill="#111827"
+          >
+            <tspan x={x + 250} dy="0">Radius point {toInchesFraction(Math.abs(rp) / scale)}</tspan>
             <tspan x={x + 250} dy="1.2em">from the center line</tspan>
-        </text>
+          </text>
+        )}
 
         <text
           x={x + panelWidth / 2}
-          y={y - signedShift/3 - 35}
+          y={y - (Number.isFinite(signedShift) ? signedShift / 3 : 0) - 20}
           textAnchor="middle"
           fontSize="14"
           fontWeight="600"
@@ -1530,30 +1728,29 @@ export function OffsetFlatPattern({
 
         <text
           x={x + panelWidth / 2}
-          y={y - signedShift/3 - 50}
+          y={y + panelHeight + 20}
           textAnchor="middle"
-          fontSize="12"
-          fill="#B91C1C"
+          fontSize="11"
+          fill="#4B5563"
         >
-          {toInchesFraction(realWidth)}
+          {toInchesFraction(realWidth + 2 * sCleat)} × {toInchesFraction(realHeight + 2 * flangeAllowance)}
         </text>
 
         <text
-          x={x - 30}
-          y={y + panelHeight / 2}
-          fontSize="12"
-          fill="#1F2937"
+          x={x + panelWidth / 2}
+          y={y + panelHeight + 34}
+          textAnchor="middle"
+          fontSize="10"
+          fill="#6B7280"
         >
-          {toInchesFraction(realHeight)}
+          (Body: {toInchesFraction(realWidth)} × {toInchesFraction(realHeight)})
         </text>
       </g>
     );
   }
 
   const signedShift =
-    direction === "left" || direction === "up" ? -drawO  : drawO ;
-
-  const isHorizontalOffset = direction === "right" || direction === "left";
+    direction === "left" || direction === "up" ? -drawO : drawO;
 
   const topX = startX;
   const topY = startY;
@@ -1562,10 +1759,10 @@ export function OffsetFlatPattern({
   const bottomY = startY + drawL + gapY;
 
   const leftX = startX + drawW + gapX + Math.abs(signedShift);
-  const leftY = startY ;
+  const leftY = startY;
 
   const rightX = leftX;
-  const rightY = bottomY ;
+  const rightY = bottomY;
 
   return (
     <div className={className}>
@@ -1582,7 +1779,7 @@ export function OffsetFlatPattern({
         </text>
 
         <text x="30" y="70" fontSize="12" fill="#4B5563">
-          True Length = {toInchesFraction(trueLength)}
+          Allowances: 1/2″ S-Cleat (Face ends), 1/4″ Pittsburgh flange (S-Curve sides), 1″ Pittsburgh pockets (Flat sides)
         </text>
 
         {isHorizontalOffset ? (
@@ -1593,9 +1790,9 @@ export function OffsetFlatPattern({
               drawW,
               drawL,
               signedShift,
-              "Top Panel",
+              "Top Panel (S-Curve)",
               w,
-              trueLength,
+              l,
               "#F9FAFB"
             )}
 
@@ -1605,66 +1802,58 @@ export function OffsetFlatPattern({
               drawW,
               drawL,
               signedShift,
-              "Bottom Panel",
+              "Bottom Panel (S-Curve)",
               w,
-              trueLength,
+              l,
               "#F3F4F6"
             )}
 
-            {rectPanel(
+            {notchedFlatPanel(
               leftX,
               leftY,
-              drawH,
-              drawL,
-              "Left Panel",
               h,
               trueLength,
+              "Left Panel (Flat)",
               "#F9FAFB"
             )}
 
-            {rectPanel(
+            {notchedFlatPanel(
               rightX,
               rightY,
-              drawH,
-              drawL,
-              "Right Panel",
               h,
               trueLength,
+              "Right Panel (Flat)",
               "#F3F4F6"
             )}
           </>
         ) : (
           <>
-            {rectPanel(
+            {notchedFlatPanel(
               topX,
               topY,
-              drawW,
-              drawL,
-              "Top Panel",
               w,
               trueLength,
+              "Top Panel (Flat)",
               "#F9FAFB"
             )}
 
-            {rectPanel(
+            {notchedFlatPanel(
               bottomX,
               bottomY,
-              drawW,
-              drawL,
-              "Bottom Panel",
               w,
               trueLength,
+              "Bottom Panel (Flat)",
               "#F3F4F6"
             )}
 
             {horizontalSCurvePanel(
               leftX,
-              leftY+ signedShift/3,
+              leftY + (Number.isFinite(signedShift) ? signedShift / 3 : 0),
               drawL,
               drawH,
               signedShift,
-              "Left Panel",
-              trueLength,
+              "Left Panel (S-Curve)",
+              l,
               h,
               "#F9FAFB"
             )}
@@ -1675,33 +1864,34 @@ export function OffsetFlatPattern({
               drawL,
               drawH,
               signedShift,
-              "Right Panel",
-              trueLength,
+              "Right Panel (S-Curve)",
+              l,
               h,
               "#F3F4F6"
             )}
           </>
         )}
 
-        <text x="30" y="470" fontSize="13" fill="#374151">
+        <text x="30" y="460" fontSize="13" fill="#374151">
           True Length = {toInchesFraction(trueLength)}
         </text>
 
-        <text x="30" y="490" fontSize="13" fill="#374151">
+        <text x="30" y="484" fontSize="13" fill="#374151">
           {isHorizontalOffset
-            ? `Top / Bottom = ${toInchesFraction(w)} × ${toInchesFraction(trueLength)}`
-            : `Top / Bottom = ${toInchesFraction(w)} × ${toInchesFraction(trueLength)}`}
+            ? `Top / Bottom (S-Curve): Cut Size = ${toInchesFraction(w + 2 * flangeAllowance)} × ${toInchesFraction(l + 2 * sCleat)} (+shift ${toInchesFraction(o)}) | Body: ${toInchesFraction(w)} × ${toInchesFraction(l)}`
+            : `Top / Bottom (Flat): Cut Size = ${toInchesFraction(w + 2 * pocketAllowance)} × ${toInchesFraction(trueLength + 2 * sCleat)} | Body: ${toInchesFraction(w)} × ${toInchesFraction(trueLength)}`}
         </text>
 
-        <text x="30" y="510" fontSize="13" fill="#374151">
+        <text x="30" y="508" fontSize="13" fill="#374151">
           {isHorizontalOffset
-            ? `Left / Right = ${toInchesFraction(h)} × ${toInchesFraction(trueLength)}`
-            : `Left / Right = ${toInchesFraction(h)} × ${toInchesFraction(trueLength)}`}
+            ? `Left / Right (Flat): Cut Size = ${toInchesFraction(h + 2 * pocketAllowance)} × ${toInchesFraction(trueLength + 2 * sCleat)} | Body: ${toInchesFraction(h)} × ${toInchesFraction(trueLength)}`
+            : `Left / Right (S-Curve): Cut Size = ${toInchesFraction(h + 2 * flangeAllowance)} × ${toInchesFraction(l + 2 * sCleat)} (+shift ${toInchesFraction(o)}) | Body: ${toInchesFraction(h)} × ${toInchesFraction(l)}`}
         </text>
       </svg>
     </div>
   );
 }
+
 
 export function EndCupFlatPattern({
   width = "",
