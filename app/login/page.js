@@ -58,7 +58,7 @@ export default function LoginPage() {
       if (!response.ok) {
         throw new Error(
           data.error ||
-            "Access denied. Your account is not in the allowed users list or has been disabled."
+            `Access check failed (HTTP ${response.status}). Please restart the dev server and try again.`
         );
       }
     } catch (error) {
