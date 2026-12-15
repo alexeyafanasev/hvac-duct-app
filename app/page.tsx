@@ -12,8 +12,8 @@ import {
   orderBy,
   serverTimestamp,
 } from "firebase/firestore";
-import AuthGuard from "@/components/AuthGuard";
-import { onAuthStateChanged, signOut } from "firebase/auth";
+import AuthGuard, { useAuthUser } from "@/components/AuthGuard";
+import { signOut } from "firebase/auth";
 
 
 type Project = {
@@ -33,7 +33,8 @@ type Project = {
   createdAt?: unknown;
 };
 
-export default function Home() {
+function HomeContent() {
+  const { user, profile } = useAuthUser();
   const getTodayDate = () => {
     return new Date().toISOString().split("T")[0];
     };
@@ -108,34 +109,48 @@ export default function Home() {
   };
 
 return (
-  <AuthGuard>
   <main className="w-full max-w-screen-sm mx-auto px-4 py-4">
-    <div className="flex justify-between items-start w-full mb-6">
-    <h1 className="text-3xl font-bold mb-6">HVAC Duct Orders</h1>
-    <button
-      onClick={() => signOut(auth)}
-      className="mb-4 border px-3 py-2 rounded-lg text-sm"
-    >
-      Log out
-    </button>
-    <div className="flex flex-col items-end gap-1">
-      <span className="text-sm text-gray-700">
-        {showArchived ? "Archived only" : "Active only"}
-      </span>
+    <div className="flex justify-between items-start w-full mb-6 gap-3">
+      <h1 className="text-3xl font-bold mb-6">HVAC Duct Orders</h1>
+      <div className="flex flex-col items-end gap-2">
+        <div className="flex items-center gap-2">
+          {profile?.role === "admin" && (
+            <Link
+              href="/admin/users"
+              className="border px-3 py-2 rounded-lg text-sm"
+            >
+              Users
+            </Link>
+          )}
+          <button
+            onClick={() => signOut(auth)}
+            className="border px-3 py-2 rounded-lg text-sm"
+          >
+            Log out
+          </button>
+        </div>
+        {user?.email && (
+          <span className="text-xs text-gray-500 break-all">{user.email}</span>
+        )}
+      </div>
+      <div className="flex flex-col items-end gap-1">
+        <span className="text-sm text-gray-700">
+          {showArchived ? "Archived only" : "Active only"}
+        </span>
 
-      <button
-        onClick={() => setShowArchived((prev) => !prev)}
-        className={`w-12 h-6 flex items-center rounded-full p-1 transition-colors ${
-          showArchived ? "bg-blue-600" : "bg-gray-300"
-        }`}
-      >
-        <div
-          className={`bg-white w-4 h-4 rounded-full shadow-md transform transition-transform ${
-            showArchived ? "translate-x-6" : "translate-x-0"
+        <button
+          onClick={() => setShowArchived((prev) => !prev)}
+          className={`w-12 h-6 flex items-center rounded-full p-1 transition-colors ${
+            showArchived ? "bg-blue-600" : "bg-gray-300"
           }`}
-        />
-      </button>
-    </div>
+        >
+          <div
+            className={`bg-white w-4 h-4 rounded-full shadow-md transform transition-transform ${
+              showArchived ? "translate-x-6" : "translate-x-0"
+            }`}
+          />
+        </button>
+      </div>
     </div>
 
     <button
@@ -290,6 +305,13 @@ return (
       </div>
     )}
   </main>
-  </AuthGuard>
+  );
+}
+
+export default function Home() {
+  return (
+    <AuthGuard>
+      <HomeContent />
+    </AuthGuard>
   );
 }

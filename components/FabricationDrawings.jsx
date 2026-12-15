@@ -1,3 +1,10 @@
+import {
+  getStraightContourPoints,
+  getStraightFlangeLabel,
+  getStraightFlanges,
+  isStraightFlangeExtension,
+} from "../lib/hvac-geometry.js";
+
 function toInchesFraction(value) {
   const num = Number(value);
 
@@ -43,26 +50,43 @@ export function StraightFlatPattern({
   width = "",
   height = "",
   length = "",
+  flangeStart = "sd",
+  flangeEnd = "sd",
   className = "w-full max-w-4xl",
 }) {
   const w = Number(width) || 0;
   const h = Number(height) || 0;
   const rawL = Number(length) || 0;
+  const flanges = getStraightFlanges({ flangeStart, flangeEnd });
+  const startFlange = flanges.start;
+  const endFlange = flanges.end;
 
-  // Cut length rule:
-  // If ordered length == 48" => cut length = 48" (standard sheet width, no length trim)
-  // If ordered length < 48" => cut length = ordered length - 1"
-  // (If ordered length > 48" and not 48", cutL = max(0, rawL - 1))
-  const cutL = Math.abs(rawL - 48) < 1e-4 ? 48.0 : Math.max(0, rawL - 1.0);
+  // S&D: cut length = ordered length.
+  // 1" flange in/out: adds 1" on that end.
+  // Raw / DM35: no length allowance.
+  const cutL =
+    rawL +
+    (isStraightFlangeExtension(endFlange) ? 1.0 : 0) +
+    (isStraightFlangeExtension(startFlange) ? 1.0 : 0);
 
   const pocketAllowance = 1.0; // 1" for Pittsburgh pocket
   const flangeAllowance = 0.25; // 1/4" for Pittsburgh flange
-  const cleatNotch = 1.0; // 1" end notch on corners for S-cleat and Drive-cleat
+  const endZone = 1.0; // 1" end zone / end flange depth
 
   // L-Section flat blank dimensions (2 pieces make 1 complete duct)
   const bodyW = w + h;
   const realFlatWidth = pocketAllowance + bodyW + flangeAllowance; // W + H + 1.25"
   const realFlatHeight = cutL;
+
+  const contour = getStraightContourPoints({
+    bodyW,
+    cutL,
+    pocketAllowance,
+    flangeAllowance,
+    endZone,
+    flangeEnd,
+    flangeStart,
+  });
 
   const maxDrawW = 580;
   const maxDrawH = 260;
@@ -80,7 +104,6 @@ export function StraightFlatPattern({
 
   const drawP = pocketAllowance * scale;
   const drawF = flangeAllowance * scale;
-  const drawN = Math.min(cleatNotch * scale, drawTotalH / 2 - 2);
   const drawW = w * scale;
   const drawH = h * scale;
   const drawBodyW = drawW + drawH;
@@ -92,30 +115,18 @@ export function StraightFlatPattern({
   const xFlange = originX + drawTotalW;
 
   const yTop = originY;
-  const yNotchTop = originY + drawN;
-  const yNotchBottom = originY + drawTotalH - drawN;
   const yBottom = originY + drawTotalH;
+  const yInnerTop = yTop + contour.topDepth * scale;
+  const yInnerBottom = yBottom - contour.bottomDepth * scale;
 
-  // 45-degree corner miter cuts meeting directly at the 4 bend line corners:
-  // Top-left: (xBodyLeft, yNotchTop)
-  // Top-right: (xBodyRight, yNotchTop)
-  // Bottom-right: (xBodyRight, yNotchBottom)
-  // Bottom-left: (xBodyLeft, yNotchBottom)
-  const cutPath = [
-    `M ${xBodyLeft + drawN} ${yTop}`,
-    `L ${xBodyRight - drawN} ${yTop}`,
-    `L ${xBodyRight} ${yNotchTop}`,
-    `L ${xFlange} ${yNotchTop + drawF}`,
-    `L ${xFlange} ${yNotchBottom - drawF}`,
-    `L ${xBodyRight} ${yNotchBottom}`,
-    `L ${xBodyRight - drawN} ${yBottom}`,
-    `L ${xBodyLeft + drawN} ${yBottom}`,
-    `L ${xBodyLeft} ${yNotchBottom}`,
-    `L ${xPocket} ${yNotchBottom - drawP}`,
-    `L ${xPocket} ${yNotchTop + drawP}`,
-    `L ${xBodyLeft} ${yNotchTop}`,
-    `Z`,
-  ].join(" ");
+  const cutPath = contour.points
+    .map(
+      (point, index) =>
+        `${index === 0 ? "M" : "L"} ${originX + point.x * scale} ${
+          originY + point.y * scale
+        }`
+    )
+    .join(" ") + " Z";
 
   const rightDimX = xFlange + 36;
   const rightTextX = xFlange + 54;
@@ -131,8 +142,7 @@ export function StraightFlatPattern({
           Straight Duct Flat Pattern — L-Section (2 pcs per duct)
         </text>
         <text x="30" y="48" fontSize="12" fill="#64748b">
-          Ordered: {toInchesFraction(w)} × {toInchesFraction(h)} × {toInchesFraction(rawL)} | Total Cut: {toInchesFraction(realFlatWidth)} × {toInchesFraction(cutL)}
-          {rawL !== cutL ? ` (${toInchesFraction(rawL)} - 1″ S/Drive allowance)` : " (48″ sheet flush)"}
+          Ordered: {toInchesFraction(w)} × {toInchesFraction(h)} × {toInchesFraction(rawL)} | Cut: {toInchesFraction(realFlatWidth)} × {toInchesFraction(cutL)} | Start (bottom): {getStraightFlangeLabel(startFlange)} | End (top): {getStraightFlangeLabel(endFlange)}
         </text>
 
         {/* Outer cut blank with corner notches */}
@@ -158,9 +168,9 @@ export function StraightFlatPattern({
         {/* Pittsburgh Lock fold line (1" pocket) */}
         <line
           x1={xBodyLeft}
-          y1={yNotchTop}
+          y1={yInnerTop}
           x2={xBodyLeft}
-          y2={yNotchBottom}
+          y2={yInnerBottom}
           stroke="#2563eb"
           strokeWidth="1.5"
           strokeDasharray="5 3"
@@ -169,58 +179,80 @@ export function StraightFlatPattern({
         {/* Pittsburgh Flange fold line (1/4" flange) */}
         <line
           x1={xBodyRight}
-          y1={yNotchTop}
+          y1={yInnerTop}
           x2={xBodyRight}
-          y2={yNotchBottom}
+          y2={yInnerBottom}
           stroke="#059669"
           strokeWidth="1.5"
           strokeDasharray="5 3"
         />
 
-        {/* 1" S-Cleat & Drive-Cleat reference lines (top and bottom) */}
-        <line
-          x1={xBodyLeft}
-          y1={yNotchTop}
-          x2={xBodyRight}
-          y2={yNotchTop}
-          stroke="#94a3b8"
-          strokeWidth="1"
-          strokeDasharray="3 3"
-        />
-        <line
-          x1={xBodyLeft}
-          y1={yNotchBottom}
-          x2={xBodyRight}
-          y2={yNotchBottom}
-          stroke="#94a3b8"
-          strokeWidth="1"
-          strokeDasharray="3 3"
-        />
+        {/* Top (end) flange line */}
+        {(endFlange === "sd" ||
+          endFlange === "flange_in" ||
+          endFlange === "flange_out") && (
+          <line
+            x1={xBodyLeft}
+            y1={yInnerTop}
+            x2={xBodyRight}
+            y2={yInnerTop}
+            stroke={
+              endFlange === "sd"
+                ? "#94a3b8"
+                : "#7c3aed"
+            }
+            strokeWidth={endFlange === "sd" ? 1 : 1.8}
+            strokeDasharray={endFlange === "sd" ? "3 3" : "7 4"}
+          />
+        )}
 
-        {/* S-Cleat / Drive-Cleat end zone labels */}
-        {drawN > 14 && (
-          <>
-            <text
-              x={(xBodyLeft + xBodyRight) / 2}
-              y={yTop + drawN / 2 + 4}
-              textAnchor="middle"
-              fontSize="10"
-              fontWeight="600"
-              fill="#64748b"
-            >
-              1″ S-Cleat / Drive-Cleat Zone
-            </text>
-            <text
-              x={(xBodyLeft + xBodyRight) / 2}
-              y={yBottom - drawN / 2 + 4}
-              textAnchor="middle"
-              fontSize="10"
-              fontWeight="600"
-              fill="#64748b"
-            >
-              1″ S-Cleat / Drive-Cleat Zone
-            </text>
-          </>
+        {/* Bottom (start) flange line */}
+        {(startFlange === "sd" ||
+          startFlange === "flange_in" ||
+          startFlange === "flange_out") && (
+          <line
+            x1={xBodyLeft}
+            y1={yInnerBottom}
+            x2={xBodyRight}
+            y2={yInnerBottom}
+            stroke={
+              startFlange === "sd"
+                ? "#94a3b8"
+                : "#7c3aed"
+            }
+            strokeWidth={startFlange === "sd" ? 1 : 1.8}
+            strokeDasharray={startFlange === "sd" ? "3 3" : "7 4"}
+          />
+        )}
+
+        {/* End zone labels */}
+        {endFlange !== "raw" && endFlange !== "dm35" && (
+          <text
+            x={(xBodyLeft + xBodyRight) / 2}
+            y={yTop + Math.max(8, (yInnerTop - yTop) / 2 + 4)}
+            textAnchor="middle"
+            fontSize="10"
+            fontWeight="600"
+            fill={endFlange === "sd" ? "#64748b" : "#6d28d9"}
+          >
+            {endFlange === "sd"
+              ? "S&D Zone (End)"
+              : `1″ Flange ${endFlange === "flange_in" ? "In" : "Out"} (End)`}
+          </text>
+        )}
+        {startFlange !== "raw" && startFlange !== "dm35" && (
+          <text
+            x={(xBodyLeft + xBodyRight) / 2}
+            y={yBottom - Math.max(8, (yBottom - yInnerBottom) / 2 + 4)}
+            textAnchor="middle"
+            fontSize="10"
+            fontWeight="600"
+            fill={startFlange === "sd" ? "#64748b" : "#6d28d9"}
+          >
+            {startFlange === "sd"
+              ? "S&D Zone (Start)"
+              : `1″ Flange ${startFlange === "flange_in" ? "In" : "Out"} (Start)`}
+          </text>
         )}
 
         {/* Panel Labels (Width & Height) */}
@@ -291,26 +323,6 @@ export function StraightFlatPattern({
           +1/4″ Pittsburgh Flange
         </text>
 
-        {/* Corner Notch Callout Labels */}
-        <text
-          x={xPocket - 6}
-          y={yTop + drawN / 2 + 4}
-          textAnchor="end"
-          fontSize="10"
-          fill="#94a3b8"
-        >
-          45° notch
-        </text>
-        <text
-          x={xPocket - 6}
-          y={yBottom - drawN / 2 + 4}
-          textAnchor="end"
-          fontSize="10"
-          fill="#94a3b8"
-        >
-          45° notch
-        </text>
-
         {/* Top dimension line for developed cut width */}
         <line
           x1={xPocket}
@@ -344,7 +356,7 @@ export function StraightFlatPattern({
           fontWeight="600"
           fill="#0f172a"
         >
-          Total Cut Width = {toInchesFraction(realFlatWidth)} (1″ + {w}″ + {h}″ + 1/4″)
+          {toInchesFraction(realFlatWidth)}
         </text>
 
         {/* Right vertical dimension for cut length */}
@@ -381,8 +393,7 @@ export function StraightFlatPattern({
           fontWeight="600"
           fill="#0f172a"
         >
-          Cut Length = {toInchesFraction(cutL)}
-          {rawL !== cutL ? ` (Ordered: ${toInchesFraction(rawL)})` : ""}
+          {toInchesFraction(cutL)}
         </text>
 
         {/* Fold line label at bottom */}
@@ -399,7 +410,7 @@ export function StraightFlatPattern({
 
         {/* Legend / summary at bottom */}
         <text x="30" y="432" fontSize="11" fill="#64748b">
-          Legend: Red dashed = 90° corner fold; Blue dashed = 1″ Pittsburgh pocket seam; Green dashed = 1/4″ Pittsburgh flange; Gray dashed = 1″ S-Cleat / Drive-Cleat end zone.
+          Legend: Red dashed = 90° corner fold; Blue dashed = 1″ Pittsburgh pocket seam; Green dashed = 1/4″ Pittsburgh flange; Violet dashed = 1″ end flange fold; Gray dashed = S&D end zone.
         </text>
       </svg>
     </div>
@@ -1342,81 +1353,100 @@ export function OffsetFlatPattern({
   const h = Number(height) || 0;
   const l = Number(length) || 0;
   const o = Number(offset) || 0;
+  const absO = Math.abs(o);
 
-  const trueLength = (4 * Math.sqrt(l ** 2 + o ** 2) - l) / 3;
+  // Allowances:
+  // S-cleat on face ends: 1"
+  // Pittsburgh pocket on Flat lateral sides: 1"
+  // Pittsburgh flange on S-Curve lateral sides: 1/4" (0.25")
+  const sCleat = 1.0;
+  const pittsburghPocket = 1.0;
+  const pittsburghFlange = 0.25;
+
+  // Circular arc geometry
+  const rpNominal = absO > 0.001 ? (absO ** 2 + l ** 2) / (4 * absO) : 0;
+  const alphaNominal = rpNominal > 0.001 ? Math.asin(Math.min(1, l / (2 * rpNominal))) : 0;
+  const trueLength = rpNominal > 0.001 ? 2 * rpNominal * alphaNominal : l;
 
   const isHorizontalOffset = direction === "right" || direction === "left";
-  const offsetDim = isHorizontalOffset ? w : h;
-  const fixedDim = isHorizontalOffset ? h : w;
 
-  const sCleat = 0.5; // 1/2" S-cleat on face ends
-  const flangeAllowance = 0.25; // 1/4" Pittsburgh flange on S-Curve curved sides
-  const pocketAllowance = 1.0; // 1" Pittsburgh pockets on Flat lateral sides
+  // Flat vs S-curve nominal dimensions
+  const flatW = isHorizontalOffset ? h : w;
+  const flatL = trueLength;
+  const sCurveW = isHorizontalOffset ? w : h;
+  const sCurveL = l;
 
-  const totalFlatW = fixedDim + 2 * pocketAllowance;
-  const totalFlatL = trueLength + 2 * sCleat;
+  // Cut dimensions
+  const flatCutW = flatW + 2 * pittsburghPocket;
+  const flatCutL = flatL + 2 * sCleat;
+  const sCurveCutW = sCurveW + 2 * pittsburghFlange;
+  const sCurveCutL = sCurveL + 2 * sCleat;
 
-  const totalSCurveW = offsetDim + 2 * flangeAllowance;
-  const totalSCurveL = l + 2 * sCleat;
-
-  const maxPanelWidth = 240;
-  const maxPanelHeight = 140;
+  const maxPanelWidth = 220;
+  const maxPanelHeight = 130;
 
   const scale = Math.min(
-    maxPanelWidth / Math.max(totalFlatW, totalSCurveW, 1),
-    maxPanelHeight / Math.max(totalFlatL, 1)
+    maxPanelWidth / Math.max(flatCutW, sCurveCutW, 1),
+    maxPanelHeight / Math.max(flatCutL, sCurveCutL, 1),
+    8
   );
 
   const drawW = w * scale;
   const drawH = h * scale;
   const drawL = l * scale;
-  const drawO = Math.abs(o) * scale;
+  const drawTrueL = trueLength * scale;
+  const drawO = absO * scale;
 
-  const startX = 450;
+  const startX = 390;
   const startY = 100;
   const gapX = 70;
-  const gapY = 80;
+  const gapY = 90;
 
-  function notchedFlatPanel(x, y, bodyWidth, bodyLength, label, fill) {
-    const p = pocketAllowance * scale;
-    const n = sCleat * scale;
-    const bW = bodyWidth * scale;
-    const totalW = (bodyWidth + 2 * pocketAllowance) * scale;
-    const totalH = (bodyLength + 2 * sCleat) * scale;
+  function notchedFlatPanel(x, y, panelW, panelL, label, realW, realL, fill) {
+    const p = pittsburghPocket * scale;
+    const s = sCleat * scale;
+    const bw = panelW;
+    const bl = panelL;
+    const totW = bw + 2 * p;
+    const totL = bl + 2 * s;
 
-    const path = [
-      `M ${p + n} 0`,
-      `L ${p + bW - n} 0`,
-      `L ${p + bW} ${n}`,
-      `L ${totalW} ${n + p}`,
-      `L ${totalW} ${totalH - n - p}`,
-      `L ${p + bW} ${totalH - n}`,
-      `L ${p + bW - n} ${totalH}`,
-      `L ${p + n} ${totalH}`,
-      `L ${p} ${totalH - n}`,
-      `L 0 ${totalH - n - p}`,
-      `L 0 ${n + p}`,
-      `L ${p} ${n}`,
-      `Z`,
-    ].join(" ");
+    // 12-vertex contour with 45° corner miter notches meeting at:
+    // C1: (p, s), C2: (p + bw, s), C3: (p + bw, s + bl), C4: (p, s + bl)
+    const pts = [
+      { x: x + p + s, y: y },
+      { x: x + p + bw - s, y: y },
+      { x: x + p + bw, y: y + s },
+      { x: x + totW, y: y + s + p },
+      { x: x + totW, y: y + totL - s - p },
+      { x: x + p + bw, y: y + s + bl },
+      { x: x + p + bw - s, y: y + totL },
+      { x: x + p + s, y: y + totL },
+      { x: x + p, y: y + s + bl },
+      { x: x, y: y + totL - s - p },
+      { x: x, y: y + s + p },
+      { x: x + p, y: y + s },
+    ];
+
+    const pathD = `M ${pts[0].x} ${pts[0].y} ` + pts.slice(1).map((pt) => `L ${pt.x} ${pt.y}`).join(" ") + " Z";
 
     const bendLines = [
-      // Left Pittsburgh pocket (1")
-      { x1: p, y1: n, x2: p, y2: totalH - n, color: "#2563eb" },
-      // Right Pittsburgh pocket (1")
-      { x1: p + bW, y1: n, x2: p + bW, y2: totalH - n, color: "#2563eb" },
-      // Top S-cleat (1/2")
-      { x1: p, y1: n, x2: p + bW, y2: n, color: "#94a3b8" },
-      // Bottom S-cleat (1/2")
-      { x1: p, y1: totalH - n, x2: p + bW, y2: totalH - n, color: "#94a3b8" },
+      // Left Pittsburgh pocket fold line (blue)
+      { x1: x + p, y1: y + s, x2: x + p, y2: y + s + bl, color: "#2563eb" },
+      // Right Pittsburgh pocket fold line (blue)
+      { x1: x + p + bw, y1: y + s, x2: x + p + bw, y2: y + s + bl, color: "#2563eb" },
+      // Top S-Cleat fold line (slate)
+      { x1: x + p, y1: y + s, x2: x + p + bw, y2: y + s, color: "#94a3b8" },
+      // Bottom S-Cleat fold line (slate)
+      { x1: x + p, y1: y + s + bl, x2: x + p + bw, y2: y + s + bl, color: "#94a3b8" },
     ];
 
     return (
-      <g key={label} transform={`translate(${x}, ${y})`}>
-        <path d={path} fill={fill} stroke="#111827" strokeWidth="2" strokeLinejoin="round" />
-        {bendLines.map((bl, i) => (
+      <g key={label}>
+        <path d={pathD} fill={fill} stroke="#111827" strokeWidth="2" strokeLinejoin="round" />
+
+        {bendLines.map((bl, idx) => (
           <line
-            key={i}
+            key={idx}
             x1={bl.x1}
             y1={bl.y1}
             x2={bl.x2}
@@ -1428,10 +1458,10 @@ export function OffsetFlatPattern({
         ))}
 
         <text
-          x={totalW / 2}
-          y={-12}
+          x={x + totW / 2}
+          y={y - 12}
           textAnchor="middle"
-          fontSize="14"
+          fontSize="13"
           fontWeight="600"
           fill="#111827"
         >
@@ -1439,83 +1469,82 @@ export function OffsetFlatPattern({
         </text>
 
         <text
-          x={totalW / 2}
-          y={totalH + 18}
+          x={x + totW / 2}
+          y={y - 28}
           textAnchor="middle"
           fontSize="11"
-          fill="#4B5563"
+          fontWeight="500"
+          fill="#B91C1C"
         >
-          {toInchesFraction(bodyWidth + 2 * pocketAllowance)} × {toInchesFraction(bodyLength + 2 * sCleat)}
+          Cut: {toInchesFraction(realW + 2 * pittsburghPocket)} ({toInchesFraction(realW)})
         </text>
+
         <text
-          x={totalW / 2}
-          y={totalH + 32}
-          textAnchor="middle"
-          fontSize="10"
-          fill="#6B7280"
+          x={x + totW + 8}
+          y={y + totL / 2}
+          fontSize="11"
+          fontWeight="500"
+          fill="#1F2937"
         >
-          (Body: {toInchesFraction(bodyWidth)} × {toInchesFraction(bodyLength)})
+          Cut: {toInchesFraction(realL + 2 * sCleat)} ({toInchesFraction(realL)})
         </text>
       </g>
     );
   }
 
-  function drawExtensionPoint(p1, p2, distanceInInches, scale) {
+  function drawExtensionPoint(p1, p2, distanceInInches) {
     if (!Number.isFinite(distanceInInches)) return null;
     const dx = p2.x - p1.x;
     const dy = p2.y - p1.y;
 
-    const length = Math.sqrt(dx * dx + dy * dy);
-    if (!length || !Number.isFinite(length)) return null;
+    const len = Math.sqrt(dx * dx + dy * dy);
+    if (!len || !Number.isFinite(len)) return null;
 
-    const ux = dx / length;
-    const uy = dy / length;
+    const ux = dx / len;
+    const uy = dy / len;
 
     const midX = (p1.x + p2.x) / 2;
     const midY = (p1.y + p2.y) / 2;
 
-    const dist = distanceInInches;
-
-    const pointX = midX + ux * dist;
-    const pointY = midY + uy * dist;
+    const pointX = midX + ux * distanceInInches;
+    const pointY = midY + uy * distanceInInches;
 
     if (!Number.isFinite(pointX) || !Number.isFinite(pointY)) return null;
 
     return { x: pointX, y: pointY };
   }
 
-  // Vertical S-panel:
-  // top width = bottom width = panelWidth
-  // left and right edges are S-curves with 1/4" Pittsburgh flanges and 45° miters
-  // top and bottom faces have 1/2" S-cleats with 45° miters
+  // Vertical S-panel (for horizontal offset):
+  // length along Y, offset shift along X
   function verticalSCurvePanel(x, y, panelWidth, panelHeight, shift, label, realWidth, realHeight, fill) {
     const c1 = panelHeight * 0.4;
     const c2 = panelHeight * 0.6;
-    const n = sCleat * scale;
-    const f = flangeAllowance * scale;
-
-    const hasShift = Math.abs(shift) > 0.001;
-    const rp = hasShift ? (shift ** 2 + (l * scale) ** 2) / (4 * shift) : null;
+    const s = sCleat * scale;
+    const f = pittsburghFlange * scale;
 
     const p1 = { x: x, y: y };
     const p2 = { x: x + panelWidth, y: y };
     const p3 = { x: x - shift, y: y + panelHeight };
     const p4 = { x: x - shift + panelWidth, y: y + panelHeight };
 
-    const extensionPoint1 = rp !== null && Number.isFinite(rp) ? drawExtensionPoint(p1, p2, -rp, scale) : null;
-    const extensionPoint2 = rp !== null && Number.isFinite(rp) ? drawExtensionPoint(p3, p4, rp, scale) : null;
+    const hasShift = Math.abs(shift) > 0.001;
+    const rp = hasShift && scale > 0 ? (shift ** 2 + panelHeight ** 2) / (4 * shift) : null;
 
-    const path = `
-      M ${x + n} ${y - n}
-      L ${x + panelWidth - n} ${y - n}
+    const extensionPoint1 = rp !== null && Number.isFinite(rp) ? drawExtensionPoint(p1, p2, -rp) : null;
+    const extensionPoint2 = rp !== null && Number.isFinite(rp) ? drawExtensionPoint(p3, p4, rp) : null;
+
+    // Cut contour with 45° corner miter notches and flanges
+    const cutPath = `
+      M ${x + s} ${y - s}
+      L ${x + panelWidth - s} ${y - s}
       L ${x + panelWidth} ${y}
       L ${x + panelWidth + f} ${y + f}
       C ${x + panelWidth + f + 0.1 * shift} ${y + c1},
         ${x + panelWidth + f - 1.1 * shift} ${y + c2},
-        ${x - shift + panelWidth + f} ${y + panelHeight - f}
-      L ${x - shift + panelWidth} ${y + panelHeight}
-      L ${x - shift + panelWidth - n} ${y + panelHeight + n}
-      L ${x - shift + n} ${y + panelHeight + n}
+        ${x + panelWidth - shift + f} ${y + panelHeight - f}
+      L ${x + panelWidth - shift} ${y + panelHeight}
+      L ${x + panelWidth - shift - s} ${y + panelHeight + s}
+      L ${x - shift + s} ${y + panelHeight + s}
       L ${x - shift} ${y + panelHeight}
       L ${x - shift - f} ${y + panelHeight - f}
       C ${x - shift - f - 1.1 * shift} ${y + c2},
@@ -1527,23 +1556,43 @@ export function OffsetFlatPattern({
 
     return (
       <g key={label}>
-        <path d={path} fill={fill} stroke="#111827" strokeWidth="2" strokeLinejoin="round" />
-        
-        {/* Top S-cleat bend line */}
-        <line x1={x} y1={y} x2={x + panelWidth} y2={y} stroke="#94a3b8" strokeWidth="1.5" strokeDasharray="4 3" />
-        {/* Bottom S-cleat bend line */}
-        <line x1={x - shift} y1={y + panelHeight} x2={x - shift + panelWidth} y2={y + panelHeight} stroke="#94a3b8" strokeWidth="1.5" strokeDasharray="4 3" />
-        {/* Left curve bend line */}
+        {/* Cut Contour */}
+        <path d={cutPath} fill={fill} stroke="#111827" strokeWidth="2" strokeLinejoin="round" />
+
+        {/* Bend Line: Top S-Cleat (slate) */}
+        <line
+          x1={p1.x}
+          y1={p1.y}
+          x2={p2.x}
+          y2={p2.y}
+          stroke="#94a3b8"
+          strokeWidth="1.5"
+          strokeDasharray="4 3"
+        />
+
+        {/* Bend Line: Bottom S-Cleat (slate) */}
+        <line
+          x1={p3.x}
+          y1={p3.y}
+          x2={p4.x}
+          y2={p4.y}
+          stroke="#94a3b8"
+          strokeWidth="1.5"
+          strokeDasharray="4 3"
+        />
+
+        {/* Bend Line: Right Pittsburgh Flange curve (green) */}
         <path
-          d={`M ${x} ${y} C ${x + 0.1 * shift} ${y + c1}, ${x - 1.1 * shift} ${y + c2}, ${x - shift} ${y + panelHeight}`}
+          d={`M ${p2.x} ${p2.y} C ${p2.x + 0.1 * shift} ${y + c1}, ${p4.x - 1.1 * shift} ${y + c2}, ${p4.x} ${p4.y}`}
           fill="none"
           stroke="#059669"
           strokeWidth="1.5"
           strokeDasharray="4 3"
         />
-        {/* Right curve bend line */}
+
+        {/* Bend Line: Left Pittsburgh Flange curve (green) */}
         <path
-          d={`M ${x + panelWidth} ${y} C ${x + panelWidth + 0.1 * shift} ${y + c1}, ${x + panelWidth - 1.1 * shift} ${y + c2}, ${x - shift + panelWidth} ${y + panelHeight}`}
+          d={`M ${p1.x} ${p1.y} C ${p1.x + 0.1 * shift} ${y + c1}, ${p3.x - 1.1 * shift} ${y + c2}, ${p3.x} ${p3.y}`}
           fill="none"
           stroke="#059669"
           strokeWidth="1.5"
@@ -1574,7 +1623,7 @@ export function OffsetFlatPattern({
             x={x - 100}
             y={y + 50}
             textAnchor="middle"
-            fontSize="14"
+            fontSize="12"
             fontWeight="400"
             fill="#111827"
           >
@@ -1585,9 +1634,9 @@ export function OffsetFlatPattern({
 
         <text
           x={x + panelWidth / 2}
-          y={y - 14}
+          y={y - 12}
           textAnchor="middle"
-          fontSize="14"
+          fontSize="13"
           fontWeight="600"
           fill="#111827"
         >
@@ -1596,39 +1645,43 @@ export function OffsetFlatPattern({
 
         <text
           x={x + panelWidth / 2}
-          y={y + panelHeight + 20}
+          y={y - 28}
           textAnchor="middle"
           fontSize="11"
-          fill="#4B5563"
+          fontWeight="500"
+          fill="#B91C1C"
         >
-          {toInchesFraction(realWidth + 2 * flangeAllowance)} × {toInchesFraction(realHeight + 2 * sCleat)}
+          Cut: {toInchesFraction(realWidth + 2 * pittsburghFlange)} ({toInchesFraction(realWidth)})
         </text>
 
         <text
-          x={x + panelWidth / 2}
-          y={y + panelHeight + 34}
-          textAnchor="middle"
-          fontSize="10"
-          fill="#6B7280"
+          x={x + panelWidth + Math.abs(shift) + 12}
+          y={y + panelHeight / 2}
+          fontSize="11"
+          fontWeight="500"
+          fill="#1F2937"
         >
-          (Body: {toInchesFraction(realWidth)} × {toInchesFraction(realHeight)})
+          Cut: {toInchesFraction(l + 2 * sCleat)} ({toInchesFraction(l)})
         </text>
       </g>
     );
   }
 
-  // Horizontal S-panel:
-  // left height = right height = panelHeight
-  // top and bottom edges are S-curves with 1/4" Pittsburgh flanges and 45° miters
-  // left and right faces have 1/2" S-cleats with 45° miters
+  // Horizontal S-panel (for vertical offset):
+  // length along X, offset shift along Y
   function horizontalSCurvePanel(x, y, panelWidth, panelHeight, shift, label, realWidth, realHeight, fill) {
     const c1 = panelWidth * 0.4;
     const c2 = panelWidth * 0.6;
-    const n = sCleat * scale;
-    const f = flangeAllowance * scale;
+    const s = sCleat * scale;
+    const f = pittsburghFlange * scale;
+
+    const p1 = { x: x, y: y };
+    const p2 = { x: x + panelWidth, y: y - shift };
+    const p3 = { x: x + panelWidth, y: y + panelHeight - shift };
+    const p4 = { x: x, y: y + panelHeight };
 
     const hasShift = Math.abs(shift) > 0.001;
-    const rp = hasShift ? (shift ** 2 + (l * scale) ** 2) / (4 * shift) : null;
+    const rp = hasShift && scale > 0 ? (shift ** 2 + panelWidth ** 2) / (4 * shift) : null;
 
     const extensionPoint1 = rp !== null && Number.isFinite(rp)
       ? { x: x + panelWidth, y: y + panelHeight / 2 - shift + rp }
@@ -1637,45 +1690,66 @@ export function OffsetFlatPattern({
       ? { x: x, y: y + panelHeight / 2 - rp }
       : null;
 
-    const path = `
-      M ${x - n} ${y + n}
-      L ${x} ${y}
-      L ${x + f} ${y - f}
-      C ${x + c1} ${y - f + 0.1 * shift},
-        ${x + c2} ${y - f - 1.1 * shift},
-        ${x + panelWidth - f} ${y - shift - f}
-      L ${x + panelWidth} ${y - shift}
-      L ${x + panelWidth + n} ${y - shift + n}
-      L ${x + panelWidth + n} ${y + panelHeight - shift - n}
-      L ${x + panelWidth} ${y + panelHeight - shift}
-      L ${x + panelWidth - f} ${y + panelHeight - shift + f}
-      C ${x + c2} ${y + panelHeight + f - 1.1 * shift},
-        ${x + c1} ${y + panelHeight + f + 0.1 * shift},
-        ${x + f} ${y + panelHeight + f}
+    // Cut contour with 45° corner miter notches and flanges
+    const cutPath = `
+      M ${x - s} ${y + s}
+      L ${x - s} ${y + panelHeight - s}
       L ${x} ${y + panelHeight}
-      L ${x - n} ${y + panelHeight - n}
+      L ${x + f} ${y + panelHeight + f}
+      C ${x + c1} ${y + panelHeight + f + 0.1 * shift},
+        ${x + c2} ${y + panelHeight + f - 1.1 * shift},
+        ${x + panelWidth - f} ${y + panelHeight - shift + f}
+      L ${x + panelWidth} ${y + panelHeight - shift}
+      L ${x + panelWidth + s} ${y + panelHeight - shift - s}
+      L ${x + panelWidth + s} ${y - shift + s}
+      L ${x + panelWidth} ${y - shift}
+      L ${x + panelWidth - f} ${y - shift - f}
+      C ${x + c2} ${y - f - 1.1 * shift},
+        ${x + c1} ${y - f + 0.1 * shift},
+        ${x + f} ${y - f}
+      L ${x} ${y}
       Z
     `;
 
     return (
       <g key={label}>
-        <path d={path} fill={fill} stroke="#111827" strokeWidth="2" strokeLinejoin="round" />
-        
-        {/* Left S-cleat bend line */}
-        <line x1={x} y1={y} x2={x} y2={y + panelHeight} stroke="#94a3b8" strokeWidth="1.5" strokeDasharray="4 3" />
-        {/* Right S-cleat bend line */}
-        <line x1={x + panelWidth} y1={y - shift} x2={x + panelWidth} y2={y + panelHeight - shift} stroke="#94a3b8" strokeWidth="1.5" strokeDasharray="4 3" />
-        {/* Top curve bend line */}
+        {/* Cut Contour */}
+        <path d={cutPath} fill={fill} stroke="#111827" strokeWidth="2" strokeLinejoin="round" />
+
+        {/* Bend Line: Left S-Cleat (slate) */}
+        <line
+          x1={p1.x}
+          y1={p1.y}
+          x2={p4.x}
+          y2={p4.y}
+          stroke="#94a3b8"
+          strokeWidth="1.5"
+          strokeDasharray="4 3"
+        />
+
+        {/* Bend Line: Right S-Cleat (slate) */}
+        <line
+          x1={p2.x}
+          y1={p2.y}
+          x2={p3.x}
+          y2={p3.y}
+          stroke="#94a3b8"
+          strokeWidth="1.5"
+          strokeDasharray="4 3"
+        />
+
+        {/* Bend Line: Top Pittsburgh Flange curve (green) */}
         <path
-          d={`M ${x} ${y} C ${x + c1} ${y + 0.1 * shift}, ${x + c2} ${y - 1.1 * shift}, ${x + panelWidth} ${y - shift}`}
+          d={`M ${p1.x} ${p1.y} C ${x + c1} ${y + 0.1 * shift}, ${x + c2} ${y - 1.1 * shift}, ${p2.x} ${p2.y}`}
           fill="none"
           stroke="#059669"
           strokeWidth="1.5"
           strokeDasharray="4 3"
         />
-        {/* Bottom curve bend line */}
+
+        {/* Bend Line: Bottom Pittsburgh Flange curve (green) */}
         <path
-          d={`M ${x} ${y + panelHeight} C ${x + c2} ${y + panelHeight - 1.1 * shift}, ${x + c1} ${y + panelHeight + 0.1 * shift}, ${x} ${y + panelHeight}`}
+          d={`M ${p4.x} ${p4.y} C ${x + c1} ${y + panelHeight + 0.1 * shift}, ${x + c2} ${y + panelHeight - 1.1 * shift}, ${p3.x} ${p3.y}`}
           fill="none"
           stroke="#059669"
           strokeWidth="1.5"
@@ -1706,7 +1780,7 @@ export function OffsetFlatPattern({
             x={x + 250}
             y={y + 50}
             textAnchor="middle"
-            fontSize="14"
+            fontSize="12"
             fontWeight="400"
             fill="#111827"
           >
@@ -1717,9 +1791,9 @@ export function OffsetFlatPattern({
 
         <text
           x={x + panelWidth / 2}
-          y={y - (Number.isFinite(signedShift) ? signedShift / 3 : 0) - 20}
+          y={y - (Number.isFinite(signedShift) ? signedShift / 3 : 0) - 35}
           textAnchor="middle"
-          fontSize="14"
+          fontSize="13"
           fontWeight="600"
           fill="#111827"
         >
@@ -1728,22 +1802,23 @@ export function OffsetFlatPattern({
 
         <text
           x={x + panelWidth / 2}
-          y={y + panelHeight + 20}
+          y={y - (Number.isFinite(signedShift) ? signedShift / 3 : 0) - 50}
           textAnchor="middle"
           fontSize="11"
-          fill="#4B5563"
+          fontWeight="500"
+          fill="#B91C1C"
         >
-          {toInchesFraction(realWidth + 2 * sCleat)} × {toInchesFraction(realHeight + 2 * flangeAllowance)}
+          Cut: {toInchesFraction(l + 2 * sCleat)} ({toInchesFraction(l)})
         </text>
 
         <text
-          x={x + panelWidth / 2}
-          y={y + panelHeight + 34}
-          textAnchor="middle"
-          fontSize="10"
-          fill="#6B7280"
+          x={x - 30}
+          y={y + panelHeight / 2}
+          fontSize="11"
+          fontWeight="500"
+          fill="#1F2937"
         >
-          (Body: {toInchesFraction(realWidth)} × {toInchesFraction(realHeight)})
+          Cut: {toInchesFraction(realHeight + 2 * pittsburghFlange)} ({toInchesFraction(realHeight)})
         </text>
       </g>
     );
@@ -1756,9 +1831,9 @@ export function OffsetFlatPattern({
   const topY = startY;
 
   const bottomX = startX;
-  const bottomY = startY + drawL + gapY;
+  const bottomY = startY + (isHorizontalOffset ? drawL : drawTrueL) + gapY;
 
-  const leftX = startX + drawW + gapX + Math.abs(signedShift);
+  const leftX = startX + (isHorizontalOffset ? drawW : drawTrueL) + gapX + Math.abs(signedShift);
   const leftY = startY;
 
   const rightX = leftX;
@@ -1767,10 +1842,10 @@ export function OffsetFlatPattern({
   return (
     <div className={className}>
       <svg
-        viewBox="0 0 1100 540"
-        className="w-full h-auto border rounded-xl bg-white"
+        viewBox="0 0 1150 560"
+        className="w-full h-auto border rounded-xl bg-white shadow-xs"
       >
-        <text x="30" y="26" fontSize="18" fontWeight="600" fill="#111827">
+        <text x="30" y="28" fontSize="18" fontWeight="600" fill="#111827">
           Offset Flat Pattern
         </text>
 
@@ -1778,8 +1853,18 @@ export function OffsetFlatPattern({
           Direction = {direction}, W = {toInchesFraction(w)}, H = {toInchesFraction(h)}, L = {toInchesFraction(l)}, Offset = {toInchesFraction(o)}
         </text>
 
-        <text x="30" y="70" fontSize="12" fill="#4B5563">
-          Allowances: 1/2″ S-Cleat (Face ends), 1/4″ Pittsburgh flange (S-Curve sides), 1″ Pittsburgh pockets (Flat sides)
+        <text x="30" y="72" fontSize="12" fill="#4B5563">
+          True Curve Length = {toInchesFraction(trueLength)}
+        </text>
+
+        <text x="30" y="96" fontSize="12" fontWeight="600" fill="#1F2937">
+          Allowances:
+        </text>
+        <text x="30" y="114" fontSize="11" fill="#4B5563">
+          • S-Curve parts: 1″ S-Cleat (Face ends), 1/4″ Pittsburgh flange (Curved sides)
+        </text>
+        <text x="30" y="132" fontSize="11" fill="#4B5563">
+          • Flat parts: 1″ S-Cleat (Face ends), 1″ Pittsburgh pockets (Lateral sides)
         </text>
 
         {isHorizontalOffset ? (
@@ -1811,18 +1896,22 @@ export function OffsetFlatPattern({
             {notchedFlatPanel(
               leftX,
               leftY,
+              drawH,
+              drawTrueL,
+              "Left Panel (Flat)",
               h,
               trueLength,
-              "Left Panel (Flat)",
               "#F9FAFB"
             )}
 
             {notchedFlatPanel(
               rightX,
               rightY,
+              drawH,
+              drawTrueL,
+              "Right Panel (Flat)",
               h,
               trueLength,
-              "Right Panel (Flat)",
               "#F3F4F6"
             )}
           </>
@@ -1831,29 +1920,33 @@ export function OffsetFlatPattern({
             {notchedFlatPanel(
               topX,
               topY,
+              drawW,
+              drawTrueL,
+              "Top Panel (Flat)",
               w,
               trueLength,
-              "Top Panel (Flat)",
               "#F9FAFB"
             )}
 
             {notchedFlatPanel(
               bottomX,
               bottomY,
+              drawW,
+              drawTrueL,
+              "Bottom Panel (Flat)",
               w,
               trueLength,
-              "Bottom Panel (Flat)",
               "#F3F4F6"
             )}
 
             {horizontalSCurvePanel(
               leftX,
-              leftY + (Number.isFinite(signedShift) ? signedShift / 3 : 0),
+              leftY + signedShift / 3,
               drawL,
               drawH,
               signedShift,
               "Left Panel (S-Curve)",
-              l,
+              trueLength,
               h,
               "#F9FAFB"
             )}
@@ -1865,33 +1958,34 @@ export function OffsetFlatPattern({
               drawH,
               signedShift,
               "Right Panel (S-Curve)",
-              l,
+              trueLength,
               h,
               "#F3F4F6"
             )}
           </>
         )}
 
-        <text x="30" y="460" fontSize="13" fill="#374151">
-          True Length = {toInchesFraction(trueLength)}
+        <text x="30" y="440" fontSize="13" fontWeight="600" fill="#111827">
+          Cut Dimensions:
+        </text>
+        <text x="30" y="465" fontSize="12" fill="#374151">
+          {isHorizontalOffset
+            ? `Top / Bottom (S-Curve) = ${toInchesFraction(w + 2 * pittsburghFlange)} × ${toInchesFraction(l + 2 * sCleat)}`
+            : `Top / Bottom (Flat) = ${toInchesFraction(w + 2 * pittsburghPocket)} × ${toInchesFraction(trueLength + 2 * sCleat)}`}
+        </text>
+        <text x="30" y="488" fontSize="12" fill="#374151">
+          {isHorizontalOffset
+            ? `Left / Right (Flat) = ${toInchesFraction(h + 2 * pittsburghPocket)} × ${toInchesFraction(trueLength + 2 * sCleat)}`
+            : `Left / Right (S-Curve) = ${toInchesFraction(h + 2 * pittsburghFlange)} × ${toInchesFraction(l + 2 * sCleat)}`}
         </text>
 
-        <text x="30" y="484" fontSize="13" fill="#374151">
-          {isHorizontalOffset
-            ? `Top / Bottom (S-Curve): Cut Size = ${toInchesFraction(w + 2 * flangeAllowance)} × ${toInchesFraction(l + 2 * sCleat)} (+shift ${toInchesFraction(o)}) | Body: ${toInchesFraction(w)} × ${toInchesFraction(l)}`
-            : `Top / Bottom (Flat): Cut Size = ${toInchesFraction(w + 2 * pocketAllowance)} × ${toInchesFraction(trueLength + 2 * sCleat)} | Body: ${toInchesFraction(w)} × ${toInchesFraction(trueLength)}`}
-        </text>
-
-        <text x="30" y="508" fontSize="13" fill="#374151">
-          {isHorizontalOffset
-            ? `Left / Right (Flat): Cut Size = ${toInchesFraction(h + 2 * pocketAllowance)} × ${toInchesFraction(trueLength + 2 * sCleat)} | Body: ${toInchesFraction(h)} × ${toInchesFraction(trueLength)}`
-            : `Left / Right (S-Curve): Cut Size = ${toInchesFraction(h + 2 * flangeAllowance)} × ${toInchesFraction(l + 2 * sCleat)} (+shift ${toInchesFraction(o)}) | Body: ${toInchesFraction(h)} × ${toInchesFraction(l)}`}
+        <text x="30" y="525" fontSize="11" fill="#64748b">
+          Legend: Blue dashed = 1″ Pittsburgh pocket seam; Green dashed = 1/4″ Pittsburgh flange; Slate dashed = 1″ S-Cleat fold.
         </text>
       </svg>
     </div>
   );
 }
-
 
 export function EndCupFlatPattern({
   width = "",

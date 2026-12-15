@@ -20,6 +20,48 @@ You can start editing the page by modifying `app/page.tsx`. The page auto-update
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
 
+## Authentication & User Management
+
+The app uses Firebase Authentication (email/password) with an allowlist stored in the Firestore `users` collection. Only users present in `users` with `active !== false` can access projects and orders.
+
+User management is handled by server routes using the Firebase Admin SDK, which allows an administrator to create/delete users and set their passwords directly.
+
+### Required setup
+
+1. Open the Firebase Console → Project settings → Service accounts → **Generate new private key**.
+2. Create `.env.local` in the project root and add the key as a single-line JSON string:
+
+```bash
+FIREBASE_SERVICE_ACCOUNT_KEY='{"type":"service_account","project_id":"hvac-duct-app", ... }'
+```
+
+Alternatively, use base64:
+
+```bash
+FIREBASE_SERVICE_ACCOUNT_BASE64=<base64 of the service account JSON file>
+```
+
+Or separate variables:
+
+```bash
+FIREBASE_PROJECT_ID=hvac-duct-app
+FIREBASE_CLIENT_EMAIL=...
+FIREBASE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
+```
+
+3. Restart the dev/production server.
+
+### First login
+
+If the `users` collection is empty, `/login` shows a **Create Administrator** form. Create the first administrator there (if a Firebase Auth account with that email already exists, it is reused). After that, public setup is disabled.
+
+Administrators can then open **Users** on the main page to:
+- add/remove users,
+- change names, roles and active status,
+- set a new password for any user.
+
+Regular users have no access to `/admin/users`.
+
 ## Learn More
 
 To learn more about Next.js, take a look at the following resources:

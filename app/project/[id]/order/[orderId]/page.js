@@ -24,9 +24,93 @@ import autoTable from "jspdf-autotable";
 import * as htmlToImage from "html-to-image";
 import { createRoot } from "react-dom/client";
 import AuthGuard from "@/components/AuthGuard";
+import {
+  STRAIGHT_FLANGE_OPTIONS,
+  getStraightFlangeLabel,
+  getStraightFlanges,
+  normalizeStraightFlange,
+} from "../../../../../lib/hvac-geometry";
+
+const TRUNK_PIECE_FEET = 4;
+const SHORT_PIECE_MAX_INCHES = 48;
 
 function getTodayDate() {
   return new Date().toISOString().split("T")[0];
+}
+
+function getStraightOrderMode(item) {
+  return item?.straightOrderMode === "trunk" ? "trunk" : "short";
+}
+
+function getTrunkPieces(feetValue) {
+  if (feetValue === "" || feetValue === undefined || feetValue === null) {
+    return "";
+  }
+  const feet = Number(feetValue);
+  if (!Number.isFinite(feet) || feet <= 0) return "";
+  return Math.round((feet / TRUNK_PIECE_FEET) * 10000) / 10000;
+}
+
+function validateStraightDimensions(item) {
+  if (item.type !== "straight") {
+    return { isValid: true, message: "" };
+  }
+
+  const width = Number(item.width) || 0;
+  const height = Number(item.height) || 0;
+  if (width <= 0 || height <= 0) {
+    return { isValid: false, message: "Enter straight Width and Height greater than 0." };
+  }
+
+  const mode = getStraightOrderMode(item);
+  if (mode === "trunk") {
+    const feet = Number(item.trunkFeet);
+    if (!Number.isFinite(feet) || feet <= 0) {
+      return { isValid: false, message: "Enter total trunk length in feet." };
+    }
+    if (Math.abs(feet % TRUNK_PIECE_FEET) > 1e-9) {
+      return {
+        isValid: false,
+        message: "Trunk length must be a multiple of 4 feet (one piece = 4 ft).",
+      };
+    }
+    return { isValid: true, message: "" };
+  }
+
+  const inches = Number(item.length);
+  if (!Number.isFinite(inches) || inches <= 0) {
+    return { isValid: false, message: "Enter short piece length in inches." };
+  }
+  if (inches > SHORT_PIECE_MAX_INCHES) {
+    return {
+      isValid: false,
+      message: "Short piece length cannot exceed 4 feet (48 inches).",
+    };
+  }
+
+  return { isValid: true, message: "" };
+}
+
+function getStraightDetailsText(item) {
+  const mode = getStraightOrderMode(item);
+  const width = item.width || "-";
+  const height = item.height || "-";
+  const flanges = getStraightFlanges(item);
+
+  if (mode === "trunk") {
+    const quantity = Number(item.quantity) || 1;
+    const feet =
+      item.trunkFeet !== undefined && item.trunkFeet !== ""
+        ? Number(item.trunkFeet)
+        : quantity * TRUNK_PIECE_FEET;
+    return `W:${width} H:${height} Total:${feet} ft (${quantity} × 4 ft) | Flange: ${getStraightFlangeLabel(
+      flanges.end
+    )}`;
+  }
+
+  return `W:${width} H:${height} L:${item.length || "-"} in | Start: ${getStraightFlangeLabel(
+    flanges.start
+  )} | End: ${getStraightFlangeLabel(flanges.end)}`;
 }
 
 function getAutoElbowBendType(width, height) {
@@ -62,9 +146,13 @@ function createEmptyItem(type) {
     return {
       ...base,
       name: "Straight",
+      straightOrderMode: "trunk",
       width: "",
       height: "",
+      trunkFeet: "",
       length: "",
+      flangeStart: "sd",
+      flangeEnd: "sd",
     };
   }
 
@@ -115,19 +203,23 @@ function createEmptyItem(type) {
 
 function FittingPreview({ item }) {
         if (item.type === "straight") {
+        const straightLength =
+          getStraightOrderMode(item) === "trunk" ? TRUNK_PIECE_FEET * 12 : item.length;
         return (
             <div className="space-y-3">
             <StraightDrawing
                 width={item.width}
                 height={item.height}
-                length={item.length}
+                length={straightLength}
                 className="w-full max-w-sm"
             />
 
             <StraightFlatPattern
                 width={item.width}
                 height={item.height}
-                length={item.length}
+                length={straightLength}
+                flangeStart={getStraightFlanges(item).start}
+                flangeEnd={getStraightFlanges(item).end}
                 className="w-full"
             />
             </div>
@@ -264,11 +356,14 @@ function validateOffsetDimensions(item) {
 
 function FabricationDrawingForPdf({ item }) {
   if (item.type === "straight") {
+    const flanges = getStraightFlanges(item);
     return (
       <StraightFlatPattern
         width={item.width}
         height={item.height}
         length={item.length}
+        flangeStart={flanges.start}
+        flangeEnd={flanges.end}
         className="w-[900px]"
       />
     );
@@ -529,6 +624,36 @@ useEffect(() => {
         }
         : {}),
     };
+
+    if (preparedItem.type === "straight") {
+      const mode = getStraightOrderMode(preparedItem);
+      const straightValidation = validateStraightDimensions(preparedItem);
+      if (!straightValidation.isValid) {
+        alert(straightValidation.message);
+        return;
+      }
+
+      if (mode === "trunk") {
+        const feet = Number(preparedItem.trunkFeet);
+        const trunkFlange = normalizeStraightFlange(preparedItem.flangeStart);
+        preparedItem.straightOrderMode = "trunk";
+        preparedItem.trunkFeet = feet;
+        preparedItem.length = TRUNK_PIECE_FEET * 12;
+        preparedItem.quantity = feet / TRUNK_PIECE_FEET;
+        preparedItem.flangeStart = trunkFlange;
+        preparedItem.flangeEnd = trunkFlange;
+      } else {
+        preparedItem.straightOrderMode = "short";
+        preparedItem.trunkFeet = "";
+        preparedItem.length = Number(preparedItem.length);
+        preparedItem.quantity = Number(preparedItem.quantity) || 1;
+        preparedItem.flangeStart = normalizeStraightFlange(
+          preparedItem.flangeStart
+        );
+        preparedItem.flangeEnd = normalizeStraightFlange(preparedItem.flangeEnd);
+      }
+    }
+
   const offsetValidation = validateOffsetDimensions(preparedItem);
 
   if (!offsetValidation.isValid) {
@@ -540,6 +665,9 @@ useEffect(() => {
 
   try {
     let nextItems = [];
+    const previousItem = editingItemId
+      ? items.find((item) => item.id === editingItemId)
+      : null;
 
     if (editingItemId) {
       nextItems = items.map((item) =>
@@ -553,9 +681,15 @@ useEffect(() => {
       items: nextItems,
     });
 
+    const quantityDelta =
+      preparedItem.quantity - (Number(previousItem?.quantity) || 0);
     if (!editingItemId) {
         await updateDoc(doc(db, "projects", projectId), {
-            itemsCount: increment(Number(newItem.quantity) || 0),
+            itemsCount: increment(preparedItem.quantity),
+        });
+    } else if (quantityDelta !== 0) {
+        await updateDoc(doc(db, "projects", projectId), {
+            itemsCount: increment(quantityDelta),
         });
     }
 
@@ -580,6 +714,7 @@ useEffect(() => {
     if (!order) return;
 
     try {
+      const targetItem = items.find((item) => item.id === itemId);
       const nextItems = items.filter((item) => item.id !== itemId);
 
       await updateDoc(doc(db, "projects", projectId, "orders", orderId), {
@@ -587,7 +722,7 @@ useEffect(() => {
       });
 
       await updateDoc(doc(db, "projects", projectId), {
-        itemsCount: increment(-1),
+        itemsCount: increment(-(Number(targetItem?.quantity) || 1)),
       });
 
       setOrder((prev) => ({
@@ -603,10 +738,27 @@ useEffect(() => {
     const handleEditItem = (item) => {
         setEditingItemId(item.id);
         setItemType(item.type);
+        const straightFlanges =
+          item.type === "straight"
+            ? getStraightFlanges(item)
+            : { start: "sd", end: "sd" };
         setNewItem({
             ...item,
             quantity: item.quantity || 1,
             insulated: !!item.insulated,
+            ...(item.type === "straight"
+                ? {
+                    straightOrderMode: getStraightOrderMode(item),
+                    trunkFeet:
+                      item.trunkFeet !== undefined && item.trunkFeet !== ""
+                        ? item.trunkFeet
+                        : getStraightOrderMode(item) === "trunk"
+                        ? (Number(item.quantity) || 1) * TRUNK_PIECE_FEET
+                        : "",
+                    flangeStart: straightFlanges.start,
+                    flangeEnd: straightFlanges.end,
+                }
+                : {}),
         });
         setShowItemModal(true);
     };
@@ -616,6 +768,33 @@ useEffect(() => {
       ...prev,
       [field]: value,
     }));
+  };
+
+  const handleStraightModeChange = (mode) => {
+    setNewItem((prev) => {
+      if (getStraightOrderMode(prev) === mode) return prev;
+      const flange = normalizeStraightFlange(prev.flangeStart);
+      if (mode === "trunk") {
+        return {
+          ...prev,
+          straightOrderMode: "trunk",
+          trunkFeet: "",
+          length: TRUNK_PIECE_FEET * 12,
+          quantity: "",
+          flangeStart: flange,
+          flangeEnd: flange,
+        };
+      }
+      return {
+        ...prev,
+        straightOrderMode: "short",
+        trunkFeet: "",
+        length: "",
+        quantity: 1,
+        flangeStart: flange,
+        flangeEnd: normalizeStraightFlange(prev.flangeEnd ?? flange),
+      };
+    });
   };
 
 if (isLoadingOrder) {
@@ -678,7 +857,7 @@ const handleSaveOrderPdf = async () => {
       String(item.quantity || 1),
       item.insulated ? "Yes" : "No",
       item.type === "straight"
-        ? `W:${item.width || "-"} H:${item.height || "-"} L:${item.length || "-"}`
+        ? getStraightDetailsText(item)
         : item.type === "elbow"
         ? `W:${item.width || "-"} H:${item.height || "-"} R:${item.radius || "-"} A:${item.angle || "-"}`
         : item.type === "transition"
@@ -763,7 +942,7 @@ const handleSendOrderEmail = () => {
       ...items.map((item, index) => {
         const details =
           item.type === "straight"
-            ? `W:${item.width || "-"} H:${item.height || "-"} L:${item.length || "-"}`
+            ? getStraightDetailsText(item)
             : item.type === "elbow"
             ? `W:${item.width || "-"} H:${item.height || "-"} R:${item.radius || "-"} A:${item.angle || "-"}`
             : item.type === "transition"
@@ -781,6 +960,19 @@ const handleSendOrderEmail = () => {
 
   window.location.href = `mailto:?subject=${subject}&body=${body}`;
 };
+
+  const currentStraightMode = getStraightOrderMode(newItem);
+  const isTrunkStraight =
+    itemType === "straight" && currentStraightMode === "trunk";
+  const trunkPieces = getTrunkPieces(newItem.trunkFeet) || "";
+  const trunkFeetNumber = Number(newItem.trunkFeet);
+  const isTrunkFeetInvalid =
+    isTrunkStraight &&
+    newItem.trunkFeet !== "" &&
+    newItem.trunkFeet !== undefined &&
+    (!Number.isFinite(trunkFeetNumber) ||
+      trunkFeetNumber <= 0 ||
+      Math.abs(trunkFeetNumber % TRUNK_PIECE_FEET) > 1e-9);
 
   return (
     <AuthGuard>
@@ -980,8 +1172,26 @@ const handleSendOrderEmail = () => {
                         <>
                         <div>W: {item.width || "-"}</div>
                         <div>H: {item.height || "-"}</div>
-                        <div>L: {item.length || "-"}</div>
+                        {getStraightOrderMode(item) === "trunk" ? (
+                            <>
+                                <div>
+                                    Total:{" "}
+                                    {item.trunkFeet !== undefined && item.trunkFeet !== ""
+                                        ? item.trunkFeet
+                                        : (Number(item.quantity) || 1) * TRUNK_PIECE_FEET}{" "}
+                                    ft
+                                </div>
+                                <div>Piece: 4 ft</div>
+                            </>
+                        ) : (
+                            <div>L: {item.length || "-"} in</div>
+                        )}
                         <div>Qty: {item.quantity || 1}</div>
+                        <div className="col-span-full">
+                            {getStraightOrderMode(item) === "trunk"
+                                ? `Flange: ${getStraightFlangeLabel(getStraightFlanges(item).end)}`
+                                : `Flanges — Start: ${getStraightFlangeLabel(getStraightFlanges(item).start)} | End: ${getStraightFlangeLabel(getStraightFlanges(item).end)}`}
+                        </div>
                         </>
                     )}
 
@@ -1110,10 +1320,16 @@ const handleSendOrderEmail = () => {
                 <input
                   type="number"
                   min="1"
-                  value={newItem.quantity}
+                  value={isTrunkStraight ? trunkPieces : newItem.quantity}
                   onChange={(e) => updateNewItemField("quantity", e.target.value)}
-                  className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg"
+                  disabled={isTrunkStraight}
+                  className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg disabled:bg-gray-100 disabled:text-gray-500"
                 />
+                {isTrunkStraight && (
+                  <p className="text-xs text-gray-500 mt-1">
+                    Calculated automatically: feet ÷ 4
+                  </p>
+                )}
               </div>
             </div>
 
@@ -1130,42 +1346,192 @@ const handleSendOrderEmail = () => {
             </div>
 
             {itemType === "straight" && (
-              <div className="grid sm:grid-cols-3 gap-3 mb-4">
+              <div className="space-y-3 mb-4">
                 <div>
-                  <label className="block text-sm font-semibold mb-1 text-gray-900">
-                    Width
-                  </label>
-                  <input
-                    type="number"
-                    value={newItem.width}
-                    onChange={(e) => updateNewItemField("width", e.target.value)}
-                    className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg"
-                  />
+                  <span className="block text-sm font-semibold mb-1 text-gray-900">
+                    Straight Order Type
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleStraightModeChange("trunk")}
+                      className={`text-left px-3 py-2 rounded-lg border text-sm font-medium ${
+                        currentStraightMode === "trunk"
+                          ? "bg-blue-700 text-white border-blue-700"
+                          : "bg-white text-gray-900 border-gray-300"
+                      }`}
+                    >
+                      Long Trunk (4 ft sections)
+                      <span className="block text-xs font-normal opacity-80 mt-0.5">
+                        Enter total feet, pieces calculated automatically
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleStraightModeChange("short")}
+                      className={`text-left px-3 py-2 rounded-lg border text-sm font-medium ${
+                        currentStraightMode === "short"
+                          ? "bg-blue-700 text-white border-blue-700"
+                          : "bg-white text-gray-900 border-gray-300"
+                      }`}
+                    >
+                      Short Piece (up to 4 ft)
+                      <span className="block text-xs font-normal opacity-80 mt-0.5">
+                        Enter length in inches and quantity
+                      </span>
+                    </button>
+                  </div>
                 </div>
 
-                <div>
-                  <label className="block text-sm font-semibold mb-1 text-gray-900">
-                    Height
-                  </label>
-                  <input
-                    type="number"
-                    value={newItem.height}
-                    onChange={(e) => updateNewItemField("height", e.target.value)}
-                    className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg"
-                  />
+                <div className="grid sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-sm font-semibold mb-1 text-gray-900">
+                      Width
+                    </label>
+                    <input
+                      type="number"
+                      value={newItem.width}
+                      onChange={(e) => updateNewItemField("width", e.target.value)}
+                      className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-semibold mb-1 text-gray-900">
+                      Height
+                    </label>
+                    <input
+                      type="number"
+                      value={newItem.height}
+                      onChange={(e) => updateNewItemField("height", e.target.value)}
+                      className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-semibold mb-1 text-gray-900">
+                      Total Length (feet)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="4"
+                      value={currentStraightMode === "trunk" ? newItem.trunkFeet ?? "" : ""}
+                      disabled={currentStraightMode !== "trunk"}
+                      onChange={(e) => updateNewItemField("trunkFeet", e.target.value)}
+                      placeholder={currentStraightMode === "trunk" ? "e.g. 12" : ""}
+                      className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg disabled:bg-gray-100 disabled:text-gray-500"
+                    />
+                    {isTrunkFeetInvalid ? (
+                      <p className="text-xs text-red-600 mt-1">
+                        Feet must be a positive multiple of 4.
+                      </p>
+                    ) : (
+                      <p className="text-xs text-gray-500 mt-1">
+                        1 piece = 4 ft
+                      </p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-semibold mb-1 text-gray-900">
+                      Piece Length (inches)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="48"
+                      step="0.125"
+                      value={
+                        currentStraightMode === "trunk"
+                          ? TRUNK_PIECE_FEET * 12
+                          : newItem.length ?? ""
+                      }
+                      disabled={currentStraightMode === "trunk"}
+                      onChange={(e) => updateNewItemField("length", e.target.value)}
+                      placeholder={currentStraightMode === "short" ? "up to 48" : ""}
+                      className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg disabled:bg-gray-100 disabled:text-gray-500"
+                    />
+                    <p className="text-xs text-gray-500 mt-1">
+                      {currentStraightMode === "trunk"
+                        ? "Fixed at 4 ft (48 in) per piece"
+                        : "Max 4 ft (48 in)"}
+                    </p>
+                  </div>
                 </div>
 
-                <div>
-                  <label className="block text-sm font-semibold mb-1 text-gray-900">
-                    Length
-                  </label>
-                  <input
-                    type="number"
-                    value={newItem.length}
-                    onChange={(e) => updateNewItemField("length", e.target.value)}
-                    className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg"
-                  />
-                </div>
+                {isTrunkStraight && (
+                  <div className="rounded-lg bg-blue-50 border border-blue-200 px-3 py-2 text-sm text-blue-900">
+                    Total: {newItem.trunkFeet || 0} ft →{" "}
+                    {trunkPieces === ""
+                      ? "—"
+                      : `${trunkPieces} ${Number(trunkPieces) === 1 ? "piece" : "pieces"} × 4 ft`}
+                  </div>
+                )}
+
+                {currentStraightMode === "trunk" ? (
+                  <div>
+                    <label className="block text-sm font-semibold mb-1 text-gray-900">
+                      Flange (all ends)
+                    </label>
+                    <select
+                      value={normalizeStraightFlange(newItem.flangeStart)}
+                      onChange={(e) =>
+                        setNewItem((prev) => ({
+                          ...prev,
+                          flangeStart: e.target.value,
+                          flangeEnd: e.target.value,
+                        }))
+                      }
+                      className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg"
+                    >
+                      {STRAIGHT_FLANGE_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-sm font-semibold mb-1 text-gray-900">
+                        Start Flange (bottom of flat pattern)
+                      </label>
+                      <select
+                        value={normalizeStraightFlange(newItem.flangeStart)}
+                        onChange={(e) =>
+                          updateNewItemField("flangeStart", e.target.value)
+                        }
+                        className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg"
+                      >
+                        {STRAIGHT_FLANGE_OPTIONS.map((option) => (
+                          <option key={option.value} value={option.value}>
+                            {option.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-sm font-semibold mb-1 text-gray-900">
+                        End Flange (top of flat pattern)
+                      </label>
+                      <select
+                        value={normalizeStraightFlange(newItem.flangeEnd)}
+                        onChange={(e) =>
+                          updateNewItemField("flangeEnd", e.target.value)
+                        }
+                        className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg"
+                      >
+                        {STRAIGHT_FLANGE_OPTIONS.map((option) => (
+                          <option key={option.value} value={option.value}>
+                            {option.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
