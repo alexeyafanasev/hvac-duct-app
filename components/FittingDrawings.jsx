@@ -4,65 +4,223 @@ export function StraightDrawing({
   length = "",
   className = "w-full max-w-sm",
 }) {
+  const parseDim = (value, fallback) => {
+    const num = Number(value);
+    return Number.isFinite(num) && num > 0 ? num : fallback;
+  };
+  const w = parseDim(width, 14);
+  const h = parseDim(height, 10);
+  const l = parseDim(length, 48);
+
+  // Horizontal duct projection:
+  // z (length) goes right and slopes downward, y is vertical, x (width/depth) goes up-right.
+  // Visible faces: front side (x=0), top (y=h), right end opening (z=l).
+  const rawProject = (x, y, z) => ({
+    x: 0.92 * z + 0.55 * x,
+    y: -y + 0.12 * z - 0.38 * x,
+  });
+
+  const bboxPoints = [
+    rawProject(0, 0, 0),
+    rawProject(w, 0, 0),
+    rawProject(0, h, 0),
+    rawProject(w, h, 0),
+    rawProject(0, 0, l),
+    rawProject(w, 0, l),
+    rawProject(0, h, l),
+    rawProject(w, h, l),
+  ];
+  const minX = Math.min(...bboxPoints.map((pt) => pt.x));
+  const maxX = Math.max(...bboxPoints.map((pt) => pt.x));
+  const minY = Math.min(...bboxPoints.map((pt) => pt.y));
+  const maxY = Math.max(...bboxPoints.map((pt) => pt.y));
+
+  const area = { left: 32, right: 408, top: 46, bottom: 250 };
+  const areaW = area.right - area.left;
+  const areaH = area.bottom - area.top;
+  const scale = Math.min(
+    areaW / Math.max(maxX - minX, 0.001),
+    areaH / Math.max(maxY - minY, 0.001)
+  );
+  const offsetX = area.left + (areaW - (maxX - minX) * scale) / 2 - minX * scale;
+  const offsetY = area.top + (areaH - (maxY - minY) * scale) / 2 - minY * scale;
+
+  const pointAt = (x, y, z) => {
+    const pt = rawProject(x, y, z);
+    return {
+      x: offsetX + pt.x * scale,
+      y: offsetY + pt.y * scale,
+    };
+  };
+
+  const pathFrom = (points) =>
+    points
+      .map(
+        (pt, index) =>
+          `${index === 0 ? "M" : "L"} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`
+      )
+      .join(" ") + " Z";
+
+  // Visible prism corners
+  const frontBottomLeft = pointAt(0, 0, 0);
+  const frontTopLeft = pointAt(0, h, 0);
+  const frontBottomRight = pointAt(0, 0, l);
+  const frontTopRight = pointAt(0, h, l);
+  const backBottomRight = pointAt(w, 0, l);
+  const backTopRight = pointAt(w, h, l);
+  const backTopLeft = pointAt(w, h, 0);
+  const backBottomLeft = pointAt(w, 0, 0);
+
+  const frontFacePath = pathFrom([
+    frontBottomLeft,
+    frontBottomRight,
+    frontTopRight,
+    frontTopLeft,
+  ]);
+  const topFacePath = pathFrom([
+    frontTopLeft,
+    frontTopRight,
+    backTopRight,
+    backTopLeft,
+  ]);
+  const endOpeningPath = pathFrom([
+    frontBottomRight,
+    backBottomRight,
+    backTopRight,
+    frontTopRight,
+  ]);
+
+  // Interior faces visible through the right end opening
+  const innerBottomPath = pathFrom([
+    frontBottomRight,
+    backBottomRight,
+    backBottomLeft,
+    frontBottomLeft,
+  ]);
+  const innerBackPath = pathFrom([
+    backBottomRight,
+    backTopRight,
+    backTopLeft,
+    backBottomLeft,
+  ]);
+  const farOpeningPath = pathFrom([
+    frontBottomLeft,
+    backBottomLeft,
+    backTopLeft,
+    frontTopLeft,
+  ]);
+
   return (
     <div className={className}>
-      <svg viewBox="0 0 220 160" className="w-full h-auto">
+      <svg viewBox="0 0 440 300" className="w-full h-auto">
         <defs>
           <linearGradient id="straight-front" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stopColor="#d9dde7" />
-            <stop offset="100%" stopColor="#bfc6d6" />
-          </linearGradient>
-
-          <linearGradient id="straight-side" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stopColor="#8b93a7" />
-            <stop offset="100%" stopColor="#5f677b" />
+            <stop offset="0%" stopColor="#e0e2e2" />
+            <stop offset="50%" stopColor="#cfd2d2" />
+            <stop offset="100%" stopColor="#b4b8b8" />
           </linearGradient>
 
           <linearGradient id="straight-top" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stopColor="#c7ccda" />
-            <stop offset="100%" stopColor="#9ea6ba" />
+            <stop offset="0%" stopColor="#85898c" />
+            <stop offset="100%" stopColor="#565a5e" />
           </linearGradient>
+
+          <linearGradient id="straight-inner" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor="#3c4249" />
+            <stop offset="100%" stopColor="#1f2429" />
+          </linearGradient>
+
+          <linearGradient id="straight-inner-bottom" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor="#5a6067" />
+            <stop offset="100%" stopColor="#353b42" />
+          </linearGradient>
+
+          <linearGradient id="straight-inner-back" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor="#464d55" />
+            <stop offset="100%" stopColor="#262b31" />
+          </linearGradient>
+
+          <clipPath id="straight-opening-clip">
+            <path d={endOpeningPath} />
+          </clipPath>
         </defs>
 
-        <text x="18" y="18" fontSize="12" fill="#374151">
+        <text x="16" y="24" fontSize="13" fontWeight="700" fill="#374151">
           Straight Duct
         </text>
 
-        {/* top */}
+        {/* Top face */}
         <path
-          d="M40 50 L170 50 L200 30 L70 30 Z"
+          d={topFacePath}
           fill="url(#straight-top)"
-          stroke="#374151"
+          stroke="#2d3237"
           strokeWidth="1.5"
+          strokeLinejoin="round"
         />
 
-        {/* front */}
+        {/* Front side face */}
         <path
-          d="M40 50 L170 50 L170 130 L40 130 Z"
+          d={frontFacePath}
           fill="url(#straight-front)"
-          stroke="#374151"
+          stroke="#2d3237"
           strokeWidth="1.5"
+          strokeLinejoin="round"
         />
 
-        {/* right side */}
+        {/* End opening with interior */}
+        <path d={endOpeningPath} fill="url(#straight-inner)" stroke="none" />
+
+        <g clipPath="url(#straight-opening-clip)">
+          <path d={farOpeningPath} fill="#111827" />
+          <path
+            d={innerBottomPath}
+            fill="url(#straight-inner-bottom)"
+            stroke="#20252a"
+            strokeWidth="1"
+            strokeLinejoin="round"
+          />
+          <path
+            d={innerBackPath}
+            fill="url(#straight-inner-back)"
+            stroke="#20252a"
+            strokeWidth="1"
+            strokeLinejoin="round"
+          />
+        </g>
+
         <path
-          d="M170 50 L200 30 L200 110 L170 130 Z"
-          fill="url(#straight-side)"
-          stroke="#374151"
+          d={endOpeningPath}
+          fill="none"
+          stroke="#2d3237"
           strokeWidth="1.5"
+          strokeLinejoin="round"
         />
 
-        {/* labels */}
-        <text x="185" y="135" fontSize="14" fontWeight="700" fill="#b91c1c">
-          {width || "-"}
+        {/* Labels */}
+        <text x="18" y="286" fontSize="12" fontWeight="700" fill="#b91c1c">
+          W = {width || "-"}
         </text>
 
-        <text x="205" y="75" fontSize="14" fontWeight="700" fill="#b91c1c">
-          {height || "-"}
+        <text
+          x="220"
+          y="286"
+          textAnchor="middle"
+          fontSize="12"
+          fontWeight="600"
+          fill="#374151"
+        >
+          L = {length || "-"}
         </text>
 
-        <text x="100" y="145" fontSize="14" fontWeight="600" fill="#b91c1c">
-          {length || "-"}
+        <text
+          x="422"
+          y="286"
+          textAnchor="end"
+          fontSize="12"
+          fontWeight="700"
+          fill="#b91c1c"
+        >
+          H = {height || "-"}
         </text>
       </svg>
     </div>
@@ -426,413 +584,255 @@ export function ElbowDrawing({
   className = "w-full max-w-sm",
 }) {
   const isShort = bendType === "short";
+  const parseDim = (value, fallback) => {
+    const num = Number(value);
+    return Number.isFinite(num) && num > 0 ? num : fallback;
+  };
+
+  const w = parseDim(width, 14); // turning size (radial duct width)
+  const h = parseDim(height, 10); // vertical duct height
+  const r = parseDim(radius, 8); // throat offset from heel center
+  const angleRaw = Number(angle);
+  const angleDeg =
+    Number.isFinite(angleRaw) && angleRaw > 0 && angleRaw <= 180
+      ? angleRaw
+      : 90;
+  const theta = (angleDeg * Math.PI) / 180;
+  const outerR = r + w;
+
+  // Visibility of the far (end) opening from the fixed camera.
+  // At small bend angles its normal faces away from the viewer, so it must be
+  // hidden behind the opaque top face / throat walls instead of drawn on top.
+  const endOpeningFacing =
+    Math.sin(theta) - 1.77 * Math.cos(theta) > 0.02;
+
+  // Horizontal duct projection, same camera/style as straight and transition:
+  // X (ground axis 1) goes right-up, Z (ground axis 2) goes back-left/up,
+  // Y is vertical height. Elbow lies horizontally and curves in the ground plane.
+  const rawProject = (X, Y, Z) => ({
+    x: 0.92 * X - 0.52 * Z,
+    y: -0.18 * X - 0.48 * Z - 1.0 * Y,
+  });
+
+  const rawPolar = (rho, phi, Y) => {
+    const X = rho * Math.cos(phi);
+    const Z = rho * Math.sin(phi);
+    return rawProject(X, Y, Z);
+  };
+  const rawWorld = (X, Y, Z) => rawProject(X, Y, Z);
+
+  const segments = Math.max(20, Math.ceil((angleDeg / 90) * 28));
+  const angles = Array.from(
+    { length: segments + 1 },
+    (_, i) => (theta * i) / segments
+  );
+
+  // Inner throat is made of two straight walls meeting at a miter corner.
+  const innerCornerX = r;
+  const innerCornerZ = r * Math.tan(theta / 2);
+
+  const outerTopRaw = angles.map((phi) => rawPolar(outerR, phi, h));
+  const outerBottomRaw = angles.map((phi) => rawPolar(outerR, phi, 0));
+  const startInnerTopRaw = rawWorld(r, h, 0);
+  const startInnerBottomRaw = rawWorld(r, 0, 0);
+  const cornerTopRaw = rawWorld(innerCornerX, h, innerCornerZ);
+  const cornerBottomRaw = rawWorld(innerCornerX, 0, innerCornerZ);
+  const endInnerTopRaw = rawPolar(r, theta, h);
+  const endInnerBottomRaw = rawPolar(r, theta, 0);
+
+  const allRaw = [
+    ...outerTopRaw,
+    ...outerBottomRaw,
+    startInnerTopRaw,
+    startInnerBottomRaw,
+    cornerTopRaw,
+    cornerBottomRaw,
+    endInnerTopRaw,
+    endInnerBottomRaw,
+  ];
+  const minX = Math.min(...allRaw.map((pt) => pt.x));
+  const maxX = Math.max(...allRaw.map((pt) => pt.x));
+  const minY = Math.min(...allRaw.map((pt) => pt.y));
+  const maxY = Math.max(...allRaw.map((pt) => pt.y));
+
+  const area = { left: 34, right: 406, top: 44, bottom: 252 };
+  const areaW = area.right - area.left;
+  const areaH = area.bottom - area.top;
+  const scale = Math.min(
+    areaW / Math.max(maxX - minX, 0.001),
+    areaH / Math.max(maxY - minY, 0.001)
+  );
+  const offsetX = area.left + (areaW - (maxX - minX) * scale) / 2 - minX * scale;
+  const offsetY = area.top + (areaH - (maxY - minY) * scale) / 2 - minY * scale;
+
+  const toScreen = (raw) => ({
+    x: offsetX + raw.x * scale,
+    y: offsetY + raw.y * scale,
+  });
+
+  const projectPolar = (rho, phi, Y) => toScreen(rawPolar(rho, phi, Y));
+  const projectWorld = (X, Y, Z) => toScreen(rawWorld(X, Y, Z));
+
+  const pathFrom = (points) =>
+    points
+      .map(
+        (pt, index) =>
+          `${index === 0 ? "M" : "L"} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`
+      )
+      .join(" ") + " Z";
+
+  const outerTop = angles.map((phi) => projectPolar(outerR, phi, h));
+  const startInnerTop = projectWorld(r, h, 0);
+  const startInnerBottom = projectWorld(r, 0, 0);
+  const cornerTop = projectWorld(innerCornerX, h, innerCornerZ);
+  const cornerBottom = projectWorld(innerCornerX, 0, innerCornerZ);
+  const endInnerTop = projectPolar(r, theta, h);
+  const endInnerBottom = projectPolar(r, theta, 0);
+
+  const topFacePath = pathFrom([
+    ...outerTop,
+    endInnerTop,
+    cornerTop,
+    startInnerTop,
+  ]);
+  const throatWallStartPath = pathFrom([
+    startInnerTop,
+    cornerTop,
+    cornerBottom,
+    startInnerBottom,
+  ]);
+  const throatWallEndPath = pathFrom([
+    cornerTop,
+    endInnerTop,
+    endInnerBottom,
+    cornerBottom,
+  ]);
+
+  // Both exposed cross-section openings of the elbow
+  const startOpeningPath = pathFrom([
+    projectPolar(r, 0, 0),
+    projectPolar(outerR, 0, 0),
+    projectPolar(outerR, 0, h),
+    projectPolar(r, 0, h),
+  ]);
+  const endOpeningPath = pathFrom([
+    projectPolar(r, theta, 0),
+    projectPolar(outerR, theta, 0),
+    projectPolar(outerR, theta, h),
+    projectPolar(r, theta, h),
+  ]);
 
   return (
     <div className={className}>
-      <svg viewBox="0 0 220 170" className="w-full h-auto">
+      <svg viewBox="0 0 440 300" className="w-full h-auto">
         <defs>
-          <linearGradient id="frontFace" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stopColor="#d9dde7" />
-            <stop offset="100%" stopColor="#bfc6d6" />
+          <linearGradient id="elbow-top" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor="#c6cbd0" />
+            <stop offset="50%" stopColor="#a9b0b6" />
+            <stop offset="100%" stopColor="#858c92" />
           </linearGradient>
 
-          <linearGradient id="sideFace" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stopColor="#8b93a7" />
-            <stop offset="100%" stopColor="#5f677b" />
+          <linearGradient id="elbow-inner" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor="#85898c" />
+            <stop offset="100%" stopColor="#565a5e" />
           </linearGradient>
 
-          <linearGradient id="topFace" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stopColor="#c7ccda" />
-            <stop offset="100%" stopColor="#9ea6ba" />
+          <linearGradient id="elbow-opening" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor="#3c4249" />
+            <stop offset="100%" stopColor="#1f2429" />
           </linearGradient>
         </defs>
 
-        <text x="18" y="18" fontSize="12" fill="#374151">
+        <text x="16" y="24" fontSize="13" fontWeight="700" fill="#374151">
           {isShort ? "Elbow - Short Way" : "Elbow - Long Way"}
         </text>
 
-        <text x="165" y="24" fontSize="12" fill="#374151">
-          {angle}°
-        </text>
-
-        {isShort ? (
-          <>
-            {/* top */}
-            <path
-              d="M35 58
-                 Q95 14 158 56
-                 L132 83
-                 L74 74
-                 L35 58 Z"
-              fill="url(#topFace)"
-              stroke="#374151"
-              strokeWidth="1.5"
-            />
-
-            {/* left side */}
-            <path
-              d="M35 58
-                 L74 75
-                 L74 145
-                 L35 130 Z"
-              fill="url(#sideFace)"
-              stroke="#374151"
-              strokeWidth="1.5"
-            />
-
-            {/* center/front */}
-            <path
-              d="M74 74
-                 L102 60
-                 L102 130
-                 L74 145 Z"
-              fill="url(#frontFace)"
-              stroke="#374151"
-              strokeWidth="1.5"
-            />
-
-            {/* right side */}
-            <path
-              d="M132 73
-                 L158 57
-                 L158 123
-                 L132 139 Z"
-              fill="url(#sideFace)"
-              stroke="#374151"
-              strokeWidth="1.5"
-            />
-
-            {/* center inner */}
-            <path
-              d="M102 60
-                 L132 73
-                 L132 139
-                 L102 130 Z"
-              fill="url(#frontFace)"
-              stroke="#374151"
-              strokeWidth="1.5"
-            />
-
-            <text x="145" y="146" fontSize="16" fontWeight="700" fill="#b91c1c">
-              {width || "-"}
-            </text>
-
-            <text x="163" y="93" fontSize="16" fontWeight="700" fill="#b91c1c">
-              {height || "-"}
-            </text>
-
-            <text x="90" y="150" fontSize="14" fontWeight="600" fill="#b91c1c">
-              {radius || "-"}
-            </text>
-
-          </>
-        ) : (
-          <>
-            {/* top */}
-            <path
-              d="M0 74
-                 Q100 18 200 72
-                 L142 88
-                 L106 78
-                 L72 88 Z"
-              fill="url(#topFace)"
-              stroke="#374151"
-              strokeWidth="1.5"
-            />
-
-            {/* left side */}
-            <path
-              d="M0 74
-                 L72 88
-                 L72 128
-                 L0 114 Z"
-              fill="url(#sideFace)"
-              stroke="#374151"
-              strokeWidth="1.5"
-            />
-
-            {/* middle front */}
-            <path
-              d="M72 88
-                 L106 78
-                 L106 118
-                 L72 128 Z"
-              fill="url(#frontFace)"
-              stroke="#374151"
-              strokeWidth="1.5"
-            />
-
-            {/* right side */}
-            <path
-              d="M142 88
-                 L200 72
-                 L200 112
-                 L142 128 Z"
-              fill="url(#sideFace)"
-              stroke="#374151"
-              strokeWidth="1.5"
-            />
-
-            {/* inner front */}
-            <path
-              d="M106 78
-                 L142 88
-                 L142 128
-                 L106 118 Z"
-              fill="url(#frontFace)"
-              stroke="#374151"
-              strokeWidth="1.5"
-            />
-
-            <text x="170" y="136" fontSize="16" fontWeight="700" fill="#b91c1c">
-              {width || "-"}
-            </text>
-
-            <text x="203" y="93" fontSize="16" fontWeight="700" fill="#b91c1c">
-              {height || "-"}
-            </text>
-
-            <text x="90" y="140" fontSize="14" fontWeight="600" fill="#b91c1c">
-              {radius || "-"}
-            </text>
-
-          </>
-        )}
-
-        {/* labels */}
-
-        <text x="16" y="150" fontSize="12" fill="#374151">
-          {isShort ? "SW" : "LW"}
-        </text>
-      </svg>
-    </div>
-  );
-}
-
-export function TransitionDrawing({
-  justification = "center",
-  width1 = "",
-  height1 = "",
-  width2 = "",
-  height2 = "",
-  length = "",
-  className = "w-full max-w-sm",
-}) {
-  const variants = {
-    center: {
-      title: "Transition - Center",
-      top: "M90 60 L140 60 L180 30 L50 30 Z",
-      leftFace: "M90 60 L90 110 L50 140 L50 30  Z",
-      centerFace: "M140 60 L140 110 L90 110 L90 60 Z",
-      rightFace: "M140 60 L140 110 L180 140 L180 30 Z",
-      connectorFace: "M90 110 L140 110 L180 140 L50 140 Z",
-      inPos: { x: 20, y: 157 },
-      outPos: { x: 132, y: 157 },
-      lPos: { x: 10, y: 86 },
-    },
-
-    left: {
-      title: "Transition - Left",
-      top: "M50 60 L100 60 L180 30 L50 30 Z",
-      centerFace: "M100 60 L100 110 L50 110 L50 60 Z",
-      rightFace: "M100 60 L100 110 L180 140 L180 30 Z",
-      connectorFace: "M50 110 L100 110 L180 140 L50 140 Z",
-      inPos: { x: 20, y: 157 },
-      outPos: { x: 132, y: 157 },
-      lPos: { x: 10, y: 86 },
-    },
-
-    "top-left": {
-      title: "Transition - Top Left",
-      centerFace: "M100 30 L100 80 L50 80 L50 30 Z",
-      rightFace: "M100 30 L100 80 L180 140 L180 30 Z",
-      connectorFace: "M50 80 L100 80 L180 140 L50 140 Z",
-      inPos: { x: 20, y: 157 },
-      outPos: { x: 132, y: 157 },
-      lPos: { x: 10, y: 86 },
-    },
-
-    top: {
-      title: "Transition - Top",
-      leftFace: "M90 30 L90 80 L50 140 L50 30  Z",
-      centerFace: "M140 30 L140 80 L90 80 L90 30 Z",
-      rightFace: "M140 30 L140 80 L180 140 L180 30 Z",
-      connectorFace: "M90 80 L140 80 L180 140 L50 140 Z",
-      inPos: { x: 20, y: 157 },
-      outPos: { x: 132, y: 157 },
-      lPos: { x: 10, y: 86 },
-    },
-
-    "top-right": {
-      title: "Transition - Top Right",
-      leftFace: "M130 30 L130 80 L50 140 L50 30  Z",
-      centerFace: "M180 30 L180 80 L130 80 L130 30 Z",
-      connectorFace: "M130 80 L180 80 L180 140 L50 140 Z",
-      inPos: { x: 20, y: 157 },
-      outPos: { x: 132, y: 157 },
-      lPos: { x: 10, y: 86 },
-    },
-
-    right: {
-      title: "Transition - Right",
-      top: "M130 60 L180 60 L180 30 L50 30 Z",
-      leftFace: "M130 60 L130 110 L50 140 L50 30  Z",
-      centerFace: "M180 60 L180 110 L130 110 L130 60 Z",
-      connectorFace: "M130 110 L180 110 L180 140 L50 140 Z",
-      inPos: { x: 20, y: 157 },
-      outPos: { x: 132, y: 157 },
-      lPos: { x: 10, y: 86 },
-    },
-
-    "bottom-right": {
-      title: "Transition - Bottom Right",
-      top: "M130 90 L180 90 L180 30 L50 30 Z",
-      leftFace: "M130 90 L130 140 L50 140 L50 30  Z",
-      centerFace: "M180 90 L180 140 L130 140 L130 90 Z",
-      inPos: { x: 20, y: 157 },
-      outPos: { x: 132, y: 157 },
-      lPos: { x: 10, y: 86 },
-    },
-
-    bottom: {
-      title: "Transition - Bottom",
-      top: "M90 90 L140 90 L180 30 L50 30 Z",
-      leftFace: "M90 90 L90 140 L50 140 L50 30  Z",
-      centerFace: "M140 90 L140 140 L90 140 L90 90 Z",
-      rightFace: "M140 90 L140 140 L180 140 L180 30 Z",
-      inPos: { x: 20, y: 157 },
-      outPos: { x: 132, y: 157 },
-      lPos: { x: 10, y: 86 },
-    },
-
-    "bottom-left": {
-      title: "Transition - Bottom Left",
-      top: "M50 90 L50 140 L180 30 L50 30 Z",
-      centerFace: "M100 90 L100 140 L50 140 L50 90 Z",
-      rightFace: "M100 90 L100 140 L180 140 L180 30 Z",
-      inPos: { x: 20, y: 157 },
-      outPos: { x: 132, y: 157 },
-      lPos: { x: 10, y: 86 },
-    },
-  };
-
-  const d = variants[justification] || variants.center;
-
-  return (
-    <div className={className}>
-      <svg viewBox="0 0 220 160" className="w-full h-auto">
-        <defs>
-          <linearGradient
-            id={`tr-front-${justification}`}
-            x1="0"
-            y1="0"
-            x2="1"
-            y2="1"
-          >
-            <stop offset="0%" stopColor="#d9dde7" />
-            <stop offset="100%" stopColor="#bcc4d3" />
-          </linearGradient>
-
-          <linearGradient
-            id={`tr-side-${justification}`}
-            x1="0"
-            y1="0"
-            x2="1"
-            y2="1"
-          >
-            <stop offset="0%" stopColor="#8790a4" />
-            <stop offset="100%" stopColor="#5e6679" />
-          </linearGradient>
-
-          <linearGradient
-            id={`tr-top-${justification}`}
-            x1="0"
-            y1="0"
-            x2="1"
-            y2="1"
-          >
-            <stop offset="0%" stopColor="#c8cfdd" />
-            <stop offset="100%" stopColor="#9ea8ba" />
-          </linearGradient>
-        </defs>
-
-        <text x="18" y="18" fontSize="12" fill="#374151">
-          {d.title}
-        </text>
-
-        <path
-          d={d.top}
-          fill={`url(#tr-top-${justification})`}
-          stroke="#374151"
-          strokeWidth="1.5"
-          strokeLinejoin="round"
-        />
-
-        <path
-          d={d.leftFace}
-          fill={`url(#tr-side-${justification})`}
-          stroke="#374151"
-          strokeWidth="1.5"
-          strokeLinejoin="round"
-        />
-
-        <path
-          d={d.centerFace}
-          fill={`url(#tr-front-${justification})`}
-          stroke="#374151"
-          strokeWidth="1.5"
-          strokeLinejoin="round"
-        />
-
-        <path
-          d={d.rightFace}
-          fill={`url(#tr-side-${justification})`}
-          stroke="#374151"
-          strokeWidth="1.5"
-          strokeLinejoin="round"
-        />
-
-        <path
-          d={d.connectorFace}
-          fill={`url(#tr-front-${justification})`}
-          stroke="#374151"
-          strokeWidth="1.5"
-          strokeLinejoin="round"
-        />
-
         <text
-          x={d.inPos.x}
-          y={d.inPos.y}
+          x="424"
+          y="24"
+          textAnchor="end"
           fontSize="12"
-          fontWeight="700"
-          fill="#b91c1c"
-        >
-          IN {width1 || "-"}x{height1 || "-"}
-        </text>
-
-        <text
-          x={d.outPos.x}
-          y={d.outPos.y}
-          fontSize="12"
-          fontWeight="700"
-          fill="#b91c1c"
-        >
-          OUT {width2 || "-"}x{height2 || "-"}
-        </text>
-
-        <text
-          x={d.lPos.x}
-          y={d.lPos.y}
-          fontSize="14"
           fontWeight="600"
           fill="#374151"
         >
-          L={length || "-"}
+          {angle || "90"}°
+        </text>
+
+        {/* Curved outer top wall with straight throat */}
+        <path
+          d={topFacePath}
+          fill="url(#elbow-top)"
+          stroke="#2d3237"
+          strokeWidth="1.5"
+          strokeLinejoin="round"
+        />
+
+        {/* Straight throat walls meeting at miter corner */}
+        <path
+          d={throatWallStartPath}
+          fill="url(#elbow-inner)"
+          stroke="#2d3237"
+          strokeWidth="1.5"
+          strokeLinejoin="round"
+        />
+        <path
+          d={throatWallEndPath}
+          fill="url(#elbow-inner)"
+          stroke="#2d3237"
+          strokeWidth="1.5"
+          strokeLinejoin="round"
+        />
+
+        {/* Start and end openings */}
+        <path
+          d={startOpeningPath}
+          fill="url(#elbow-opening)"
+          stroke="#2d3237"
+          strokeWidth="1.5"
+          strokeLinejoin="round"
+        />
+        {endOpeningFacing && (
+          <path
+            d={endOpeningPath}
+            fill="url(#elbow-opening)"
+            stroke="#2d3237"
+            strokeWidth="1.5"
+            strokeLinejoin="round"
+          />
+        )}
+
+        {/* Labels */}
+        <text x="18" y="286" fontSize="12" fontWeight="700" fill="#b91c1c">
+          W = {width || "-"}
+        </text>
+
+        <text
+          x="220"
+          y="286"
+          textAnchor="middle"
+          fontSize="12"
+          fontWeight="600"
+          fill="#374151"
+        >
+          Throat = {radius || "-"}
+        </text>
+
+        <text
+          x="422"
+          y="286"
+          textAnchor="end"
+          fontSize="12"
+          fontWeight="700"
+          fill="#b91c1c"
+        >
+          H = {height || "-"}
         </text>
       </svg>
     </div>
   );
 }
+
+export { TransitionDrawing } from "./TransitionDrawing";
 
 export function EndCupDrawing({
   width = "",

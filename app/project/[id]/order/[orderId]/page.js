@@ -132,6 +132,18 @@ function getStatusClasses(status) {
   return "bg-blue-100 text-blue-700 border-blue-200";
 }
 
+function getTransitionDetailsText(item) {
+  const flangeIn = normalizeStraightFlange(item?.flangeIn);
+  const flangeOut = normalizeStraightFlange(item?.flangeOut);
+  return `IN:${item.width1 || "-"}x${item.height1 || "-"} OUT:${item.width2 || "-"}x${item.height2 || "-"} L:${item.length || "-"} | Flanges IN:${getStraightFlangeLabel(flangeIn)} OUT:${getStraightFlangeLabel(flangeOut)}`;
+}
+
+function getElbowDetailsText(item) {
+  const flangeIn = normalizeStraightFlange(item?.flangeIn);
+  const flangeOut = normalizeStraightFlange(item?.flangeOut);
+  return `W:${item.width || "-"} H:${item.height || "-"} Throat:${item.radius || "-"} A:${item.angle || "-"} | Flanges IN:${getStraightFlangeLabel(flangeIn)} OUT:${getStraightFlangeLabel(flangeOut)}`;
+}
+
 function createEmptyItem(type) {
   const base = {
     id: crypto.randomUUID(),
@@ -164,6 +176,8 @@ function createEmptyItem(type) {
         height: "",
         radius: "",
         angle: "90",
+        flangeIn: "sd",
+        flangeOut: "sd",
     };
     }
 
@@ -175,8 +189,10 @@ function createEmptyItem(type) {
       height1: "",
       width2: "",
       height2: "",
-      length: "",
+      length: "16",
       justification: "center",
+      flangeIn: "sd",
+      flangeOut: "sd",
     };
   }
 
@@ -244,6 +260,8 @@ function FittingPreview({ item }) {
         radius={item.radius}
         angle={item.angle}
         bendType={getAutoElbowBendType(item.width, item.height)}
+        flangeIn={normalizeStraightFlange(item.flangeIn)}
+        flangeOut={normalizeStraightFlange(item.flangeOut)}
         className="w-full"
         />
       </div>
@@ -270,6 +288,8 @@ function FittingPreview({ item }) {
             width2={item.width2}
             height2={item.height2}
             length={item.length}
+            flangeIn={normalizeStraightFlange(item.flangeIn)}
+            flangeOut={normalizeStraightFlange(item.flangeOut)}
             className="w-full"
         />
         </div>
@@ -377,6 +397,8 @@ function FabricationDrawingForPdf({ item }) {
         radius={item.radius}
         angle={item.angle}
         bendType={item.bendType}
+        flangeIn={normalizeStraightFlange(item.flangeIn)}
+        flangeOut={normalizeStraightFlange(item.flangeOut)}
         className="w-[900px]"
       />
     );
@@ -391,6 +413,8 @@ function FabricationDrawingForPdf({ item }) {
         width2={item.width2}
         height2={item.height2}
         length={item.length}
+        flangeIn={normalizeStraightFlange(item.flangeIn)}
+        flangeOut={normalizeStraightFlange(item.flangeOut)}
         className="w-[900px]"
       />
     );
@@ -654,6 +678,16 @@ useEffect(() => {
       }
     }
 
+    if (preparedItem.type === "transition") {
+      preparedItem.flangeIn = normalizeStraightFlange(preparedItem.flangeIn);
+      preparedItem.flangeOut = normalizeStraightFlange(preparedItem.flangeOut);
+    }
+
+    if (preparedItem.type === "elbow") {
+      preparedItem.flangeIn = normalizeStraightFlange(preparedItem.flangeIn);
+      preparedItem.flangeOut = normalizeStraightFlange(preparedItem.flangeOut);
+    }
+
   const offsetValidation = validateOffsetDimensions(preparedItem);
 
   if (!offsetValidation.isValid) {
@@ -759,6 +793,12 @@ useEffect(() => {
                     flangeEnd: straightFlanges.end,
                 }
                 : {}),
+            ...(item.type === "transition" || item.type === "elbow"
+                ? {
+                    flangeIn: normalizeStraightFlange(item.flangeIn),
+                    flangeOut: normalizeStraightFlange(item.flangeOut),
+                }
+                : {}),
         });
         setShowItemModal(true);
     };
@@ -859,9 +899,9 @@ const handleSaveOrderPdf = async () => {
       item.type === "straight"
         ? getStraightDetailsText(item)
         : item.type === "elbow"
-        ? `W:${item.width || "-"} H:${item.height || "-"} R:${item.radius || "-"} A:${item.angle || "-"}`
+        ? getElbowDetailsText(item)
         : item.type === "transition"
-        ? `IN:${item.width1 || "-"}x${item.height1 || "-"} OUT:${item.width2 || "-"}x${item.height2 || "-"} L:${item.length || "-"}`
+        ? getTransitionDetailsText(item)
         : item.type === "offset"
         ? `W:${item.width || "-"} H:${item.height || "-"} L:${item.length || "-"} O:${item.offset || "-"} Dir:${item.direction || "-"}`
         : item.type === "endcup"
@@ -944,9 +984,9 @@ const handleSendOrderEmail = () => {
           item.type === "straight"
             ? getStraightDetailsText(item)
             : item.type === "elbow"
-            ? `W:${item.width || "-"} H:${item.height || "-"} R:${item.radius || "-"} A:${item.angle || "-"}`
+            ? getElbowDetailsText(item)
             : item.type === "transition"
-            ? `IN:${item.width1 || "-"}x${item.height1 || "-"} OUT:${item.width2 || "-"}x${item.height2 || "-"} L:${item.length || "-"}`
+            ? getTransitionDetailsText(item)
             : item.type === "offset"
             ? `W:${item.width || "-"} H:${item.height || "-"} L:${item.length || "-"} O:${item.offset || "-"} Dir:${item.direction || "-"}`
             : "-";
@@ -1199,7 +1239,7 @@ const handleSendOrderEmail = () => {
                         <>
                         <div>W: {item.width || "-"}</div>
                         <div>H: {item.height || "-"}</div>
-                        <div>R: {item.radius || "-"}</div>
+                        <div>Throat: {item.radius || "-"}</div>
                         <div>Angle: {item.angle || "-"}</div>
                         <div>
                             Bend:{" "}
@@ -1208,6 +1248,9 @@ const handleSendOrderEmail = () => {
                                 : "Long Way"}
                         </div>
                         <div>Qty: {item.quantity || 1}</div>
+                        <div className="col-span-full">
+                            Flanges — IN: {getStraightFlangeLabel(normalizeStraightFlange(item.flangeIn))} | OUT: {getStraightFlangeLabel(normalizeStraightFlange(item.flangeOut))}
+                        </div>
                         </>
                     )}
 
@@ -1220,6 +1263,9 @@ const handleSendOrderEmail = () => {
                         <div>L: {item.length || "-"}</div>
                         <div>Just: {item.justification || "-"}</div>
                         <div>Qty: {item.quantity || 1}</div>
+                        <div className="col-span-full">
+                            Flanges — IN: {getStraightFlangeLabel(normalizeStraightFlange(item.flangeIn))} | OUT: {getStraightFlangeLabel(normalizeStraightFlange(item.flangeOut))}
+                        </div>
                         </>
                     )}
 
@@ -1496,7 +1542,7 @@ const handleSendOrderEmail = () => {
                   <div className="grid sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-sm font-semibold mb-1 text-gray-900">
-                        Start Flange (bottom of flat pattern)
+                        IN Flange
                       </label>
                       <select
                         value={normalizeStraightFlange(newItem.flangeStart)}
@@ -1514,7 +1560,7 @@ const handleSendOrderEmail = () => {
                     </div>
                     <div>
                       <label className="block text-sm font-semibold mb-1 text-gray-900">
-                        End Flange (top of flat pattern)
+                        OUT Flange
                       </label>
                       <select
                         value={normalizeStraightFlange(newItem.flangeEnd)}
@@ -1563,7 +1609,7 @@ const handleSendOrderEmail = () => {
 
                 <div>
                   <label className="block text-sm font-semibold mb-1 text-gray-900">
-                    Radius
+                    Throat
                   </label>
                   <input
                     type="number"
@@ -1584,14 +1630,44 @@ const handleSendOrderEmail = () => {
                     className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg"
                   />
                 </div>
-                    <div className="sm:col-span-3">
-                        <p className="text-sm text-gray-700">
-                            <span className="font-semibold">Bend Type:</span>{" "}
-                            {getAutoElbowBendType(newItem.width, newItem.height) === "short"
-                            ? "Short Way"
-                            : "Long Way"}
-                        </p>
-                    </div>
+
+                <div>
+                  <label className="block text-sm font-semibold mb-1 text-gray-900">
+                    IN Flange
+                  </label>
+                  <select
+                    value={normalizeStraightFlange(newItem.flangeIn)}
+                    onChange={(e) =>
+                      updateNewItemField("flangeIn", e.target.value)
+                    }
+                    className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg"
+                  >
+                    {STRAIGHT_FLANGE_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-semibold mb-1 text-gray-900">
+                    OUT Flange
+                  </label>
+                  <select
+                    value={normalizeStraightFlange(newItem.flangeOut)}
+                    onChange={(e) =>
+                      updateNewItemField("flangeOut", e.target.value)
+                    }
+                    className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg"
+                  >
+                    {STRAIGHT_FLANGE_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
             )}
 
@@ -1623,6 +1699,25 @@ const handleSendOrderEmail = () => {
 
                 <div>
                   <label className="block text-sm font-semibold mb-1 text-gray-900">
+                    IN Flange
+                  </label>
+                  <select
+                    value={normalizeStraightFlange(newItem.flangeIn)}
+                    onChange={(e) =>
+                      updateNewItemField("flangeIn", e.target.value)
+                    }
+                    className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg"
+                  >
+                    {STRAIGHT_FLANGE_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-semibold mb-1 text-gray-900">
                     OUT Width
                   </label>
                   <input
@@ -1643,6 +1738,25 @@ const handleSendOrderEmail = () => {
                     onChange={(e) => updateNewItemField("height2", e.target.value)}
                     className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg"
                   />
+                </div>
+
+                <div>
+                  <label className="block text-sm font-semibold mb-1 text-gray-900">
+                    OUT Flange
+                  </label>
+                  <select
+                    value={normalizeStraightFlange(newItem.flangeOut)}
+                    onChange={(e) =>
+                      updateNewItemField("flangeOut", e.target.value)
+                    }
+                    className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg"
+                  >
+                    {STRAIGHT_FLANGE_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 <div>

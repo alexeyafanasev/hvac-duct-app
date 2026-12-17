@@ -1,8 +1,11 @@
 import {
+  createElbowCheek,
+  getElbowFaceFlange,
   getStraightContourPoints,
   getStraightFlangeLabel,
   getStraightFlanges,
   isStraightFlangeExtension,
+  normalizeStraightFlange,
 } from "../lib/hvac-geometry.js";
 
 function toInchesFraction(value) {
@@ -423,6 +426,8 @@ export function ElbowFlatPattern({
   radius = "",
   angle = "90",
   bendType = "short",
+  flangeIn = "sd",
+  flangeOut = "sd",
   className = "w-full max-w-4xl",
 }) {
   const w = Number(width) || 0;
@@ -436,11 +441,15 @@ export function ElbowFlatPattern({
   const turningSize = w;
   const fixedSide = h;
   const rOuter = r + turningSize;
+  const inFlange = normalizeStraightFlange(flangeIn);
+  const outFlange = normalizeStraightFlange(flangeOut);
+  const extIn = isStraightFlangeExtension(inFlange) ? 1.0 : 0;
+  const extOut = isStraightFlangeExtension(outFlange) ? 1.0 : 0;
 
-  const sCleat = 0.5; // 1/2" S-cleat on Cheek face ends
+  const sCleat = 1.0; // base S&D cleat flange width on Cheek face ends
   const cheekFlange = 0.25; // 1/4" Pittsburgh flange on Cheek curved edges
 
-  const driveCleat = 0.5; // 1/2" Drive-cleat on Throat & Heel face ends
+  const driveCleat = 1.0; // end zone / flange depth on Throat & Heel
   const pocketAllowance = 1.0; // 1" Pittsburgh pockets on Throat & Heel lateral sides
 
   // Nominal arc / throat lengths
@@ -448,245 +457,149 @@ export function ElbowFlatPattern({
   const innerArc = 2 * throatSegLength;
   const outerArc = angleRad * rOuter;
 
-  // Total fabrication dimensions
+  // Total fabrication dimensions. Ordered throat/heel length already includes
+  // the drive-cleat zone; 1" flange in/out adds 1" on its end.
   const totalThroatW = fixedSide + 2 * pocketAllowance;
-  const totalThroatL = innerArc + 2 * driveCleat;
+  const totalThroatL = innerArc + extIn + extOut;
 
   const totalHeelW = fixedSide + 2 * pocketAllowance;
-  const totalHeelL = outerArc + 2 * driveCleat;
+  const totalHeelL = outerArc + extIn + extOut;
+
+  const cheekCfgIn = getElbowFaceFlange(inFlange, sCleat);
+  const cheekCfgOut = getElbowFaceFlange(outFlange, sCleat);
 
   // Layout sizing
-  const cheekDim = rOuter + cheekFlange + sCleat;
+  const cheekDim =
+    rOuter + cheekFlange + Math.max(cheekCfgIn.ext, cheekCfgOut.ext);
   const maxCheekBox = 260;
   const cheekScale = Math.min(maxCheekBox / Math.max(cheekDim, 1), 12);
 
   const drawCheekDim = cheekDim * cheekScale;
 
-  // Helper for Cheek 1 & 2 path with notches
+  // Cheek geometry comes from the shared geometry engine so the flat pattern
+  // drawing and nesting/DXF/G-code always match.
+  const cheekGeometry = createElbowCheek(
+    r,
+    turningSize,
+    a,
+    sCleat,
+    cheekFlange,
+    inFlange,
+    outFlange
+  );
+
   function getCheekSvgData() {
-    // Solve ray at rOuter: 2*t^2 + 2*rOuter*f - (2*rOuter*f + f^2) = 0
-    const solveRay = (radiusVal, fVal) => {
-      const aCoeff = 2;
-      const bCoeff = 2 * radiusVal;
-      const cCoeff = -(2 * radiusVal * fVal + fVal * fVal);
-      return (-bCoeff + Math.sqrt(bCoeff * bCoeff - 4 * aCoeff * cCoeff)) / (2 * aCoeff);
-    };
+    const pathParts = cheekGeometry.segments.map((seg) => {
+      if (seg.cmd === "M") {
+        return `M ${(seg.x * cheekScale).toFixed(2)} ${(seg.y * cheekScale).toFixed(2)}`;
+      }
+      if (seg.cmd === "L") {
+        return `L ${(seg.x * cheekScale).toFixed(2)} ${(seg.y * cheekScale).toFixed(2)}`;
+      }
+      if (seg.cmd === "A") {
+        const radius = (seg.r || 0) * cheekScale;
+        return `A ${radius.toFixed(2)} ${radius.toFixed(2)} 0 ${
+          seg.largeArc ? 1 : 0
+        } ${seg.cw ? 0 : 1} ${(seg.x * cheekScale).toFixed(2)} ${(
+          seg.y * cheekScale
+        ).toFixed(2)}`;
+      }
+      if (seg.cmd === "Z") return "Z";
+      return "";
+    });
 
-    const cosA = Math.cos(angleRad);
-    const sinA = Math.sin(angleRad);
-    const tA = solveRay(rOuter, cheekFlange);
+    const bendLines = (cheekGeometry.bendLines || []).map((bl) => ({
+      ...bl,
+      color:
+        bl.type === "pittsburgh-flange"
+          ? "#059669"
+          : bl.type === "end-flange"
+          ? "#7c3aed"
+          : "#94a3b8",
+    }));
 
-    const pHeelStart = { x: rOuter + tA, y: tA };
-    const pHeelEnd = {
-      x: (rOuter + tA) * cosA + tA * sinA,
-      y: (rOuter + tA) * sinA - tA * cosA,
-    };
-
-    const pFace2Outer = { x: rOuter * cosA, y: rOuter * sinA };
-    const pFace2Inner = { x: r * cosA, y: r * sinA };
-
-    const pCleat1Start = { x: r + sCleat, y: -sCleat };
-    const pCleat1End = { x: rOuter - sCleat, y: -sCleat };
-
-    const pCleat2Start = {
-      x: (rOuter - sCleat) * cosA - sCleat * sinA,
-      y: (rOuter - sCleat) * sinA + sCleat * cosA,
-    };
-    const pCleat2End = {
-      x: (r + sCleat) * cosA - sCleat * sinA,
-      y: (r + sCleat) * sinA + sCleat * cosA,
-    };
-
-    let allPts = [];
-    let path = "";
-    let bendLines = [];
-
-    if (r > 0) {
-      const tanHalf = Math.tan(angleRad / 2);
-      const pThroatInnerCorner = { x: r, y: r * tanHalf };
-      const pThroatBottom = { x: r - cheekFlange, y: cheekFlange };
-      const pThroatInnerFlange = { x: r - cheekFlange, y: (r - cheekFlange) * tanHalf };
-      const pThroatTop = {
-        x: (r - cheekFlange) * cosA + cheekFlange * sinA,
-        y: (r - cheekFlange) * sinA - cheekFlange * cosA,
-      };
-
-      allPts = [
-        pCleat1Start,
-        pCleat1End,
-        { x: rOuter, y: 0 },
-        pHeelStart,
-        pHeelEnd,
-        pFace2Outer,
-        pCleat2Start,
-        pCleat2End,
-        pFace2Inner,
-        pThroatTop,
-        pThroatInnerFlange,
-        pThroatInnerCorner,
-        pThroatBottom,
-        { x: r, y: 0 },
-      ];
-
-      const minX = Math.min(...allPts.map((p) => p.x));
-      const minY = Math.min(...allPts.map((p) => p.y));
-      const shiftX = -minX;
-      const shiftY = -minY;
-
-      const nPt = (p) => ({
-        x: (p.x + shiftX) * cheekScale,
-        y: (p.y + shiftY) * cheekScale,
-      });
-
-      path = [
-        `M ${nPt(pCleat1Start).x} ${nPt(pCleat1Start).y}`,
-        `L ${nPt(pCleat1End).x} ${nPt(pCleat1End).y}`,
-        `L ${nPt({ x: rOuter, y: 0 }).x} ${nPt({ x: rOuter, y: 0 }).y}`,
-        `L ${nPt(pHeelStart).x} ${nPt(pHeelStart).y}`,
-        `A ${(rOuter + cheekFlange) * cheekScale} ${(rOuter + cheekFlange) * cheekScale} 0 ${a > 180 ? 1 : 0} 1 ${nPt(pHeelEnd).x} ${nPt(pHeelEnd).y}`,
-        `L ${nPt(pFace2Outer).x} ${nPt(pFace2Outer).y}`,
-        `L ${nPt(pCleat2Start).x} ${nPt(pCleat2Start).y}`,
-        `L ${nPt(pCleat2End).x} ${nPt(pCleat2End).y}`,
-        `L ${nPt(pFace2Inner).x} ${nPt(pFace2Inner).y}`,
-        `L ${nPt(pThroatTop).x} ${nPt(pThroatTop).y}`,
-        `L ${nPt(pThroatInnerFlange).x} ${nPt(pThroatInnerFlange).y}`,
-        `L ${nPt(pThroatInnerCorner).x} ${nPt(pThroatInnerCorner).y}`,
-        `L ${nPt(pThroatInnerFlange).x} ${nPt(pThroatInnerFlange).y}`,
-        `L ${nPt(pThroatBottom).x} ${nPt(pThroatBottom).y}`,
-        `L ${nPt({ x: r, y: 0 }).x} ${nPt({ x: r, y: 0 }).y}`,
-        `Z`,
-      ].join(" ");
-
-      bendLines = [
-        // Cleat Face 1 (bottom)
-        {
-          x1: nPt({ x: r, y: 0 }).x,
-          y1: nPt({ x: r, y: 0 }).y,
-          x2: nPt({ x: rOuter, y: 0 }).x,
-          y2: nPt({ x: rOuter, y: 0 }).y,
-          color: "#94a3b8",
-        },
-        // Cleat Face 2 (angled)
-        {
-          x1: nPt(pFace2Inner).x,
-          y1: nPt(pFace2Inner).y,
-          x2: nPt(pFace2Outer).x,
-          y2: nPt(pFace2Outer).y,
-          color: "#94a3b8",
-        },
-        // Throat flange 1
-        {
-          x1: nPt({ x: r, y: 0 }).x,
-          y1: nPt({ x: r, y: 0 }).y,
-          x2: nPt(pThroatInnerCorner).x,
-          y2: nPt(pThroatInnerCorner).y,
-          color: "#059669",
-        },
-        // Throat flange 2
-        {
-          x1: nPt(pThroatInnerCorner).x,
-          y1: nPt(pThroatInnerCorner).y,
-          x2: nPt(pFace2Inner).x,
-          y2: nPt(pFace2Inner).y,
-          color: "#059669",
-        },
-      ];
-    } else {
-      // Zero radius sharp throat
-      allPts = [
-        pCleat1Start,
-        pCleat1End,
-        { x: rOuter, y: 0 },
-        pHeelStart,
-        pHeelEnd,
-        pFace2Outer,
-        pCleat2Start,
-        pCleat2End,
-        { x: 0, y: 0 },
-      ];
-
-      const minX = Math.min(...allPts.map((p) => p.x));
-      const minY = Math.min(...allPts.map((p) => p.y));
-      const shiftX = -minX;
-      const shiftY = -minY;
-
-      const nPt = (p) => ({
-        x: (p.x + shiftX) * cheekScale,
-        y: (p.y + shiftY) * cheekScale,
-      });
-
-      path = [
-        `M ${nPt(pCleat1Start).x} ${nPt(pCleat1Start).y}`,
-        `L ${nPt(pCleat1End).x} ${nPt(pCleat1End).y}`,
-        `L ${nPt({ x: rOuter, y: 0 }).x} ${nPt({ x: rOuter, y: 0 }).y}`,
-        `L ${nPt(pHeelStart).x} ${nPt(pHeelStart).y}`,
-        `A ${(rOuter + cheekFlange) * cheekScale} ${(rOuter + cheekFlange) * cheekScale} 0 ${a > 180 ? 1 : 0} 1 ${nPt(pHeelEnd).x} ${nPt(pHeelEnd).y}`,
-        `L ${nPt(pFace2Outer).x} ${nPt(pFace2Outer).y}`,
-        `L ${nPt(pCleat2Start).x} ${nPt(pCleat2Start).y}`,
-        `L ${nPt(pCleat2End).x} ${nPt(pCleat2End).y}`,
-        `L ${nPt({ x: 0, y: 0 }).x} ${nPt({ x: 0, y: 0 }).y}`,
-        `Z`,
-      ].join(" ");
-
-      bendLines = [
-        {
-          x1: nPt({ x: 0, y: 0 }).x,
-          y1: nPt({ x: 0, y: 0 }).y,
-          x2: nPt({ x: rOuter, y: 0 }).x,
-          y2: nPt({ x: rOuter, y: 0 }).y,
-          color: "#94a3b8",
-        },
-        {
-          x1: nPt({ x: 0, y: 0 }).x,
-          y1: nPt({ x: 0, y: 0 }).y,
-          x2: nPt(pFace2Outer).x,
-          y2: nPt(pFace2Outer).y,
-          color: "#94a3b8",
-        },
-      ];
-    }
-
-    return { path, bendLines };
+    return { path: pathParts.join(" "), bendLines };
   }
 
   const cheekData = getCheekSvgData();
 
-  // Helper for Throat & Heel flat panels with notches
-  function getNotchedPlateSvg(plateW, plateL, pAllowance, cNotch, drawScale) {
+  // Helper for Throat & Heel flat panels with per-end flange shapes
+  function getNotchedPlateSvg(
+    plateW,
+    plateL,
+    pAllowance,
+    cNotch,
+    drawScale,
+    flangeInType,
+    flangeOutType
+  ) {
+    const inType = normalizeStraightFlange(flangeInType);
+    const outType = normalizeStraightFlange(flangeOutType);
+    const contour = getStraightContourPoints({
+      bodyW: plateW - 2 * pAllowance,
+      cutL: plateL,
+      pocketAllowance: pAllowance,
+      flangeAllowance: pAllowance,
+      endZone: cNotch,
+      flangeEnd: inType,
+      flangeStart: outType,
+      elbowSDChamfer: true,
+    });
+
+    const totalW = contour.width * drawScale;
+    const totalH = contour.height * drawScale;
+    const bW = (plateW - 2 * pAllowance) * drawScale;
     const p = pAllowance * drawScale;
     const n = cNotch * drawScale;
-    const bW = (plateW - 2 * pAllowance) * drawScale;
-    const totalW = plateW * drawScale;
-    const totalH = plateL * drawScale;
 
-    const path = [
-      `M ${p + n} 0`,
-      `L ${p + bW - n} 0`,
-      `L ${p + bW} ${n}`,
-      `L ${totalW} ${n + p}`,
-      `L ${totalW} ${totalH - n - p}`,
-      `L ${p + bW} ${totalH - n}`,
-      `L ${p + bW - n} ${totalH}`,
-      `L ${p + n} ${totalH}`,
-      `L ${p} ${totalH - n}`,
-      `L 0 ${totalH - n - p}`,
-      `L 0 ${n + p}`,
-      `L ${p} ${n}`,
-      `Z`,
-    ].join(" ");
+    const path =
+      contour.points
+        .map(
+          (pt, index) =>
+            `${index === 0 ? "M" : "L"} ${(pt.x * drawScale).toFixed(2)} ${(
+              pt.y * drawScale
+            ).toFixed(2)}`
+        )
+        .join(" ") + " Z";
 
+    const topFoldY = contour.topDepth * drawScale;
+    const bottomFoldY = (plateL - contour.bottomDepth) * drawScale;
     const bendLines = [
       // Left Pittsburgh pocket
-      { x1: p, y1: n, x2: p, y2: totalH - n, color: "#2563eb" },
+      { x1: p, y1: topFoldY, x2: p, y2: bottomFoldY, color: "#2563eb" },
       // Right Pittsburgh pocket
-      { x1: p + bW, y1: n, x2: p + bW, y2: totalH - n, color: "#2563eb" },
-      // Top Drive-cleat
-      { x1: p, y1: n, x2: p + bW, y2: n, color: "#94a3b8" },
-      // Bottom Drive-cleat
-      { x1: p, y1: totalH - n, x2: p + bW, y2: totalH - n, color: "#94a3b8" },
+      { x1: p + bW, y1: topFoldY, x2: p + bW, y2: bottomFoldY, color: "#2563eb" },
     ];
+    if (contour.topDepth > 0.001) {
+      bendLines.push({
+        x1: p,
+        y1: topFoldY,
+        x2: p + bW,
+        y2: topFoldY,
+        color: inType === "sd" ? "#94a3b8" : "#7c3aed",
+      });
+    }
+    if (contour.bottomDepth > 0.001) {
+      bendLines.push({
+        x1: p,
+        y1: bottomFoldY,
+        x2: p + bW,
+        y2: bottomFoldY,
+        color: outType === "sd" ? "#94a3b8" : "#7c3aed",
+      });
+    }
 
-    return { path, bendLines, totalW, totalH, bW, p, n };
+    return {
+      path,
+      bendLines,
+      totalW,
+      totalH,
+      bW,
+      p,
+      n,
+      topFoldY,
+      bottomFoldY,
+    };
   }
 
   // Rect plates layout scale
@@ -698,8 +611,8 @@ export function ElbowFlatPattern({
     12
   );
 
-  const throatData = getNotchedPlateSvg(totalThroatW, totalThroatL, pocketAllowance, driveCleat, plateScale);
-  const heelData = getNotchedPlateSvg(totalHeelW, totalHeelL, pocketAllowance, driveCleat, plateScale);
+  const throatData = getNotchedPlateSvg(totalThroatW, totalThroatL, pocketAllowance, driveCleat, plateScale, inFlange, outFlange);
+  const heelData = getNotchedPlateSvg(totalHeelW, totalHeelL, pocketAllowance, driveCleat, plateScale, inFlange, outFlange);
 
   // Position offsets
   const cheek1X = 40;
@@ -723,12 +636,12 @@ export function ElbowFlatPattern({
         </text>
 
         <text x="30" y="52" fontSize="12" fill="#4B5563">
-          Angle = {a}°, Radius = {toInchesFraction(r)}, Width = {toInchesFraction(w)}, Height = {toInchesFraction(h)}, Bend Type ={" "}
+          Angle = {a}°, Throat = {toInchesFraction(r)}, Width = {toInchesFraction(w)}, Height = {toInchesFraction(h)}, Bend Type ={" "}
           {bendType === "long" ? "Long Way" : "Short Way"}
         </text>
 
         <text x="30" y="70" fontSize="12" fill="#4B5563">
-          Allowances: 1/2″ S-Cleat (Cheek faces), 1/4″ Pittsburgh flange (Cheek curves), 1/2″ Drive-Cleat &amp; 1″ Pittsburgh pockets (Throat &amp; Heel)
+          Flanges: IN = {getStraightFlangeLabel(inFlange)}, OUT = {getStraightFlangeLabel(outFlange)} | Cheek curves: 1/4″ Pittsburgh flange; Throat &amp; Heel pockets: 1″; face-end allowances follow selected flanges
         </text>
 
         {/* ===== Cheek 1 ===== */}
@@ -763,9 +676,9 @@ export function ElbowFlatPattern({
             {/* Center bend */}
             <line
               x1={throatData.p}
-              y1={(throatSegLength + driveCleat) * plateScale}
+              y1={(throatData.topFoldY + throatData.bottomFoldY) / 2}
               x2={throatData.p + throatData.bW}
-              y2={(throatSegLength + driveCleat) * plateScale}
+              y2={(throatData.topFoldY + throatData.bottomFoldY) / 2}
               stroke="#dc2626"
               strokeWidth="1.5"
               strokeDasharray="4 3"
@@ -795,7 +708,7 @@ export function ElbowFlatPattern({
 
         {/* Dimension Summary */}
         <text x="30" y="420" fontSize="12" fill="#374151">
-          Cheeks (2 pcs): Outer R = {toInchesFraction(rOuter)} (+1/4″ flange), Inner R = {toInchesFraction(r)} (+1/4″ flange), Face Ends = {toInchesFraction(turningSize)} (+1/2″ S-Cleat)
+          Cheeks (2 pcs): Outer R = {toInchesFraction(rOuter)} (+1/4″ flange), Inner R = {toInchesFraction(r)} (+1/4″ flange), Face Ends = {toInchesFraction(turningSize)} (IN: {getStraightFlangeLabel(inFlange)}, OUT: {getStraightFlangeLabel(outFlange)})
         </text>
         <text x="30" y="440" fontSize="12" fill="#374151">
           Throat: {r > 0 ? `Cut Size = ${toInchesFraction(totalThroatW)} × ${toInchesFraction(totalThroatL)} (Body: ${toInchesFraction(fixedSide)} × ${toInchesFraction(innerArc)} with ${a}° center bend)` : "Zero-radius sharp throat (no throat piece)"}
@@ -815,6 +728,8 @@ export function TransitionFlatPattern({
   width2 = "",
   height2 = "",
   length = "",
+  flangeIn = "sd",
+  flangeOut = "sd",
   className = "w-full max-w-4xl",
 }) {
   const w1 = Number(width1) || 0;
@@ -822,9 +737,35 @@ export function TransitionFlatPattern({
   const w2 = Number(width2) || 0;
   const h2 = Number(height2) || 0;
   const rawL = Number(length) || 0;
+  const inFlange = normalizeStraightFlange(flangeIn);
+  const outFlange = normalizeStraightFlange(flangeOut);
 
-  // Trapezoid body height is 1" less than ordered size
-  const lBody = Math.max(1, rawL - 1.0);
+  if (w1 <= 0 || h1 <= 0 || w2 <= 0 || h2 <= 0 || rawL <= 0) {
+    return (
+      <div className={className}>
+        <svg
+          viewBox="0 0 1100 300"
+          className="w-full h-auto border rounded-xl bg-white shadow-xs"
+        >
+          <text x="30" y="26" fontSize="18" fontWeight="600" fill="#111827">
+            Transition Flat Pattern
+          </text>
+          <text x="30" y="56" fontSize="13" fill="#6b7280">
+            Enter IN/OUT dimensions and length to generate the flat pattern.
+          </text>
+        </svg>
+      </div>
+    );
+  }
+
+  const extIn = isStraightFlangeExtension(inFlange) ? 1.0 : 0;
+  const extOut = isStraightFlangeExtension(outFlange) ? 1.0 : 0;
+  const zoneIn = inFlange === "raw" || inFlange === "dm35" ? 0 : 1.0;
+  const zoneOut = outFlange === "raw" || outFlange === "dm35" ? 0 : 1.0;
+
+  // Same rule as the geometry engine: S&D does not subtract length,
+  // 1" flange in/out adds 1" on that end, Raw/DM35 adds nothing.
+  const lBody = Math.max(1, rawL + extIn + extOut - zoneIn - zoneOut);
 
   const dW = w1 - w2;
   const dH = h1 - h2;
@@ -896,15 +837,20 @@ export function TransitionFlatPattern({
     left,
     right,
     leftAllowance = 1.0,
-    rightAllowance = 0.25
+    rightAllowance = 0.25,
+    topFlangeType = "sd",
+    bottomFlangeType = "sd"
   ) {
     const p = leftAllowance;
     const f = rightAllowance;
-    const n = 1.0; // 1" Cleat allowance along bases
+    const n = 1.0; // 1" end zone / flange depth
+    const topFlange = normalizeStraightFlange(topFlangeType);
+    const bottomFlange = normalizeStraightFlange(bottomFlangeType);
 
     if (top <= 0 || bottom <= 0 || left <= 0 || right <= 0) {
       return {
         path: "",
+        pts: [],
         width: Math.max(top, bottom),
         height: 0,
         bendLines: [],
@@ -967,20 +913,77 @@ export function TransitionFlatPattern({
     const rayP4 = { x: -1, y: -1 };
     const interBL = lineInter(rawP4, rayP4, ptLeftLine, dirLeft);
 
-    const rawPts = [
-      { x: rawP1.x + n, y: -n },
-      { x: rawP2.x - n, y: -n },
-      { x: rawP2.x, y: rawP2.y },
-      interTR,
-      interBR,
-      { x: rawP3.x, y: rawP3.y },
-      { x: rawP3.x - n, y: h + n },
-      { x: rawP4.x + n, y: h + n },
-      { x: rawP4.x, y: rawP4.y },
-      interBL,
-      interTL,
-      { x: rawP1.x, y: rawP1.y },
-    ];
+    const lineXAtY = (point, dir, targetY) => {
+      if (Math.abs(dir.y) < 1e-9) return point.x;
+      return point.x + ((targetY - point.y) / dir.y) * dir.x;
+    };
+    const leftAtTop = { x: lineXAtY(ptLeftLine, dirLeft, 0), y: 0 };
+    const leftAtBottom = { x: lineXAtY(ptLeftLine, dirLeft, h), y: h };
+    const rightAtTop = { x: lineXAtY(ptRightLine, dirRight, 0), y: 0 };
+    const rightAtBottom = { x: lineXAtY(ptRightLine, dirRight, h), y: h };
+
+    const rawPts = [];
+    const addRaw = (x, y) => {
+      const last = rawPts[rawPts.length - 1];
+      if (!last || Math.abs(last.x - x) > 1e-9 || Math.abs(last.y - y) > 1e-9) {
+        rawPts.push({ x, y });
+      }
+    };
+
+    // Top = IN end
+    let topLeftSide;
+    let topLeftClose = [];
+    if (topFlange === "sd" || topFlange === "flange_in") {
+      addRaw(rawP1.x + n, -n);
+      addRaw(rawP2.x - n, -n);
+      addRaw(rawP2.x, rawP2.y);
+      addRaw(interTR.x, interTR.y);
+      topLeftSide = interTL;
+      topLeftClose = [rawP1];
+    } else if (topFlange === "flange_out") {
+      addRaw(rawP1.x, -n);
+      addRaw(rawP2.x, -n);
+      addRaw(rawP2.x, rawP2.y);
+      addRaw(rightAtTop.x, rightAtTop.y);
+      topLeftSide = leftAtTop;
+      topLeftClose = [rawP1];
+    } else {
+      addRaw(leftAtTop.x, leftAtTop.y);
+      addRaw(rightAtTop.x, rightAtTop.y);
+      topLeftSide = leftAtTop;
+      topLeftClose = [];
+    }
+
+    // Bottom = OUT end
+    if (bottomFlange === "sd" || bottomFlange === "flange_in") {
+      addRaw(interBR.x, interBR.y);
+      addRaw(rawP3.x, rawP3.y);
+      addRaw(rawP3.x - n, h + n);
+      addRaw(rawP4.x + n, h + n);
+      addRaw(rawP4.x, rawP4.y);
+      addRaw(interBL.x, interBL.y);
+    } else if (bottomFlange === "flange_out") {
+      addRaw(rightAtBottom.x, rightAtBottom.y);
+      addRaw(rawP3.x, rawP3.y);
+      addRaw(rawP3.x, h + n);
+      addRaw(rawP4.x, h + n);
+      addRaw(rawP4.x, rawP4.y);
+      addRaw(leftAtBottom.x, leftAtBottom.y);
+    } else {
+      addRaw(rightAtBottom.x, rightAtBottom.y);
+      addRaw(leftAtBottom.x, leftAtBottom.y);
+    }
+
+    addRaw(topLeftSide.x, topLeftSide.y);
+    topLeftClose.forEach((pt) => addRaw(pt.x, pt.y));
+
+    if (
+      rawPts.length > 1 &&
+      Math.abs(rawPts[rawPts.length - 1].x - rawPts[0].x) < 1e-9 &&
+      Math.abs(rawPts[rawPts.length - 1].y - rawPts[0].y) < 1e-9
+    ) {
+      rawPts.pop();
+    }
 
     const minX = Math.min(...rawPts.map((pt) => pt.x));
     const maxX = Math.max(...rawPts.map((pt) => pt.x));
@@ -997,12 +1000,21 @@ export function TransitionFlatPattern({
     const p3 = { x: rawP3.x - minX, y: rawP3.y - minY };
     const p4 = { x: rawP4.x - minX, y: rawP4.y - minY };
 
-    const bendLines = [
-      { x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y, color: "#94a3b8" }, // Top cleat
-      { x1: p4.x, y1: p4.y, x2: p3.x, y2: p3.y, color: "#94a3b8" }, // Bottom cleat
-      { x1: p1.x, y1: p1.y, x2: p4.x, y2: p4.y, color: leftAllowance > 0.5 ? "#2563eb" : "#059669" }, // Left allowance
-      { x1: p2.x, y1: p2.y, x2: p3.x, y2: p3.y, color: rightAllowance > 0.5 ? "#2563eb" : "#059669" }, // Right allowance
-    ];
+    const bendLines = [];
+    if (topFlange === "sd") {
+      bendLines.push({ x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y, color: "#94a3b8" });
+    } else if (topFlange === "flange_in" || topFlange === "flange_out") {
+      bendLines.push({ x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y, color: "#7c3aed" });
+    }
+    if (bottomFlange === "sd") {
+      bendLines.push({ x1: p4.x, y1: p4.y, x2: p3.x, y2: p3.y, color: "#94a3b8" });
+    } else if (bottomFlange === "flange_in" || bottomFlange === "flange_out") {
+      bendLines.push({ x1: p4.x, y1: p4.y, x2: p3.x, y2: p3.y, color: "#7c3aed" });
+    }
+    bendLines.push(
+      { x1: p1.x, y1: p1.y, x2: p4.x, y2: p4.y, color: leftAllowance > 0.5 ? "#2563eb" : "#059669" },
+      { x1: p2.x, y1: p2.y, x2: p3.x, y2: p3.y, color: rightAllowance > 0.5 ? "#2563eb" : "#059669" }
+    );
 
     return {
       pts,
@@ -1018,12 +1030,20 @@ export function TransitionFlatPattern({
   }
 
   // Top & Bottom panels have 1/4" Pittsburgh flanges on BOTH sides
-  const topPanelRaw = buildNotchedPanel(w1, w2, topLeft, topRight, 0.25, 0.25);
-  const bottomPanelRaw = buildNotchedPanel(w1, w2, bottomLeft, bottomRight, 0.25, 0.25);
+  const topPanelRaw = buildNotchedPanel(
+    w1, w2, topLeft, topRight, 0.25, 0.25, inFlange, outFlange
+  );
+  const bottomPanelRaw = buildNotchedPanel(
+    w1, w2, bottomLeft, bottomRight, 0.25, 0.25, inFlange, outFlange
+  );
 
   // Left & Right panels have 1.0" Pittsburgh pockets on BOTH sides
-  const leftPanelRaw = buildNotchedPanel(h1, h2, leftTop, leftBottom, 1.0, 1.0);
-  const rightPanelRaw = buildNotchedPanel(h1, h2, rightTop, rightBottom, 1.0, 1.0);
+  const leftPanelRaw = buildNotchedPanel(
+    h1, h2, leftTop, leftBottom, 1.0, 1.0, inFlange, outFlange
+  );
+  const rightPanelRaw = buildNotchedPanel(
+    h1, h2, rightTop, rightBottom, 1.0, 1.0, inFlange, outFlange
+  );
 
   const maxPanelWidth = Math.max(
     topPanelRaw.width,
@@ -1297,7 +1317,9 @@ export function TransitionFlatPattern({
 
         <text x="30" y="50" fontSize="12" fill="#4b5563">
           Justification = {justification}, IN = {w1 || "-"} × {h1 || "-"}, OUT ={" "}
-          {w2 || "-"} × {h2 || "-"}, Ordered L = {rawL || "-"}″ (Body Height = {lBody}″)
+          {w2 || "-"} × {h2 || "-"}, Ordered L = {rawL || "-"}″ (Body Height ={" "}
+          {lBody}″), Flanges IN = {getStraightFlangeLabel(inFlange)}, OUT ={" "}
+          {getStraightFlangeLabel(outFlange)}
         </text>
 
         <text x="30" y="68" fontSize="12" fill="#4b5563">
