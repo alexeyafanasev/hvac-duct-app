@@ -11,6 +11,7 @@ import {
   TransitionDrawing,
   StraightDrawing,
   EndCupDrawing,
+  TakeoffDrawing,
 } from "../../../../../components/FittingDrawings";
 import {
   StraightFlatPattern,
@@ -18,12 +19,14 @@ import {
   TransitionFlatPattern,
   OffsetFlatPattern,
   EndCupFlatPattern,
+  TakeoffFlatPattern,
 } from "../../../../../components/FabricationDrawings";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
+import * as XLSX from "xlsx";
 import * as htmlToImage from "html-to-image";
 import { createRoot } from "react-dom/client";
-import AuthGuard from "@/components/AuthGuard";
+import AuthGuard, { useAuthUser } from "@/components/AuthGuard";
 import {
   STRAIGHT_FLANGE_OPTIONS,
   getStraightFlangeLabel,
@@ -33,6 +36,33 @@ import {
 
 const TRUNK_PIECE_FEET = 4;
 const SHORT_PIECE_MAX_INCHES = 48;
+
+const TAKEOFF_TYPE_LABELS = {
+  straight: "Straight Tap",
+  shoe: "Shoe Tap",
+  radius: "Radius Tap",
+};
+
+const TAKEOFF_CONNECTION_LABELS = {
+  notched: "Notched Tabs",
+  flanged: "Flanged Tap",
+};
+
+function normalizeTakeoffType(value) {
+  return value === "shoe" || value === "radius" ? value : "straight";
+}
+
+function normalizeTakeoffConnection(value) {
+  return value === "flanged" ? "flanged" : "notched";
+}
+
+function getTakeoffTypeLabel(value) {
+  return TAKEOFF_TYPE_LABELS[normalizeTakeoffType(value)];
+}
+
+function getTakeoffConnectionLabel(value) {
+  return TAKEOFF_CONNECTION_LABELS[normalizeTakeoffConnection(value)];
+}
 
 function getTodayDate() {
   return new Date().toISOString().split("T")[0];
@@ -135,13 +165,221 @@ function getStatusClasses(status) {
 function getTransitionDetailsText(item) {
   const flangeIn = normalizeStraightFlange(item?.flangeIn);
   const flangeOut = normalizeStraightFlange(item?.flangeOut);
-  return `IN:${item.width1 || "-"}x${item.height1 || "-"} OUT:${item.width2 || "-"}x${item.height2 || "-"} L:${item.length || "-"} | Flanges IN:${getStraightFlangeLabel(flangeIn)} OUT:${getStraightFlangeLabel(flangeOut)}`;
+  return `IN:${item.width1 || "-"}x${item.height1 || "-"} OUT:${item.width2 || "-"}x${item.height2 || "-"} L:${item.length || "-"} | OUT Shift X:${item.outShiftX ?? 0} Y:${item.outShiftY ?? 0} | Flanges IN:${getStraightFlangeLabel(flangeIn)} OUT:${getStraightFlangeLabel(flangeOut)}`;
 }
 
 function getElbowDetailsText(item) {
   const flangeIn = normalizeStraightFlange(item?.flangeIn);
   const flangeOut = normalizeStraightFlange(item?.flangeOut);
   return `W:${item.width || "-"} H:${item.height || "-"} Throat:${item.radius || "-"} A:${item.angle || "-"} | Flanges IN:${getStraightFlangeLabel(flangeIn)} OUT:${getStraightFlangeLabel(flangeOut)}`;
+}
+
+function getOffsetDetailsText(item) {
+  const flangeIn = normalizeStraightFlange(item?.flangeIn);
+  const flangeOut = normalizeStraightFlange(item?.flangeOut);
+  return `W:${item.width || "-"} H:${item.height || "-"} L:${item.length || "-"} O:${item.offset || "-"} Dir:${item.direction || "-"} | Flanges IN:${getStraightFlangeLabel(flangeIn)} OUT:${getStraightFlangeLabel(flangeOut)}`;
+}
+
+function getTakeoffDetailsText(item) {
+  const flange = normalizeStraightFlange(item?.flange);
+  return `W:${item.width || "-"} H:${item.height || "-"} L:${item.length || "-"} | Type:${getTakeoffTypeLabel(item.takeoffType)} | Trunk:${getTakeoffConnectionLabel(item.trunkConnection)} | Flange:${getStraightFlangeLabel(flange)}`;
+}
+
+function toExcelNumber(value) {
+  if (value === "" || value === null || value === undefined) return "";
+  const num = Number(value);
+  return Number.isFinite(num) ? num : value;
+}
+
+function getElbowOrOffsetGauge(item) {
+  const dims =
+    item.type === "transition"
+      ? [item.width1, item.height1, item.width2, item.height2]
+      : [item.width, item.height];
+  const maxDim = Math.max(
+    ...dims
+      .map((value) => Number(value))
+      .filter((value) => Number.isFinite(value) && value > 0),
+    0
+  );
+  if (maxDim <= 0) return "";
+  if (maxDim <= 12) return "26ga";
+  if (maxDim <= 26) return "24ga";
+  return "22ga";
+}
+
+function buildOrderExcelRows(items) {
+  const header = [
+    "QTY (ft or each)",
+    "TYPE",
+    "GA",
+    "W (in)",
+    "H (in)",
+    "W2 (in)",
+    "H2 (in)",
+    "LENGTH (in)",
+    "THROAT (in)",
+    "END 1",
+    "END 2",
+    "INSUL",
+  ];
+
+  const rows = items.map((item) => {
+    const typeLabel =
+      item.type === "straight"
+        ? "Straight"
+        : item.type === "elbow"
+        ? "Elbow"
+        : item.type === "transition"
+        ? "Transition"
+        : item.type === "offset"
+        ? "Offset"
+        : item.type === "endcup"
+        ? "End Cup"
+        : item.type === "takeoff"
+        ? "Takeoff"
+        : item.type || "";
+    const insulated = item.insulated ? "Y" : "N";
+    const ga = getElbowOrOffsetGauge(item);
+
+    if (item.type === "straight") {
+      const mode = getStraightOrderMode(item);
+      const flanges = getStraightFlanges(item);
+      const isTrunk = mode === "trunk";
+      const qty = isTrunk
+        ? item.trunkFeet !== undefined && item.trunkFeet !== ""
+          ? Number(item.trunkFeet)
+          : (Number(item.quantity) || 1) * TRUNK_PIECE_FEET
+        : Number(item.quantity) || 1;
+      const length = isTrunk
+        ? Number(item.length) || TRUNK_PIECE_FEET * 12
+        : toExcelNumber(item.length);
+
+      return [
+        qty,
+        typeLabel,
+        ga,
+        toExcelNumber(item.width),
+        toExcelNumber(item.height),
+        toExcelNumber(item.width),
+        toExcelNumber(item.height),
+        length,
+        "",
+        getStraightFlangeLabel(flanges.start),
+        getStraightFlangeLabel(flanges.end),
+        insulated,
+      ];
+    }
+
+    if (item.type === "elbow") {
+      const flangeIn = normalizeStraightFlange(item.flangeIn);
+      const flangeOut = normalizeStraightFlange(item.flangeOut);
+      return [
+        Number(item.quantity) || 1,
+        typeLabel,
+        ga,
+        toExcelNumber(item.width),
+        toExcelNumber(item.height),
+        toExcelNumber(item.width),
+        toExcelNumber(item.height),
+        "",
+        toExcelNumber(item.radius),
+        getStraightFlangeLabel(flangeIn),
+        getStraightFlangeLabel(flangeOut),
+        insulated,
+      ];
+    }
+
+    if (item.type === "transition") {
+      const flangeIn = normalizeStraightFlange(item.flangeIn);
+      const flangeOut = normalizeStraightFlange(item.flangeOut);
+      return [
+        Number(item.quantity) || 1,
+        typeLabel,
+        ga,
+        toExcelNumber(item.width1),
+        toExcelNumber(item.height1),
+        toExcelNumber(item.width2),
+        toExcelNumber(item.height2),
+        toExcelNumber(item.length),
+        "",
+        getStraightFlangeLabel(flangeIn),
+        getStraightFlangeLabel(flangeOut),
+        insulated,
+      ];
+    }
+
+    if (item.type === "offset") {
+      const flangeIn = normalizeStraightFlange(item.flangeIn);
+      const flangeOut = normalizeStraightFlange(item.flangeOut);
+      return [
+        Number(item.quantity) || 1,
+        typeLabel,
+        ga,
+        toExcelNumber(item.width),
+        toExcelNumber(item.height),
+        toExcelNumber(item.width),
+        toExcelNumber(item.height),
+        toExcelNumber(item.length),
+        "",
+        getStraightFlangeLabel(flangeIn),
+        getStraightFlangeLabel(flangeOut),
+        insulated,
+      ];
+    }
+
+    if (item.type === "takeoff") {
+      const flange = normalizeStraightFlange(item.flange);
+      return [
+        Number(item.quantity) || 1,
+        typeLabel,
+        ga,
+        toExcelNumber(item.width),
+        toExcelNumber(item.height),
+        toExcelNumber(item.width),
+        toExcelNumber(item.height),
+        toExcelNumber(item.length),
+        "",
+        getStraightFlangeLabel(flange),
+        getTakeoffConnectionLabel(item.trunkConnection),
+        insulated,
+      ];
+    }
+
+    if (item.type === "endcup") {
+      return [
+        Number(item.quantity) || 1,
+        typeLabel,
+        ga,
+        toExcelNumber(item.width),
+        toExcelNumber(item.height),
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        insulated,
+      ];
+    }
+
+    return [
+      Number(item.quantity) || 1,
+      typeLabel,
+      ga,
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      insulated,
+    ];
+  });
+
+  return [header, ...rows];
 }
 
 function createEmptyItem(type) {
@@ -191,8 +429,23 @@ function createEmptyItem(type) {
       height2: "",
       length: "16",
       justification: "center",
+      outShiftX: 0,
+      outShiftY: 0,
       flangeIn: "sd",
       flangeOut: "sd",
+    };
+  }
+
+  if (type === "takeoff") {
+    return {
+      ...base,
+      name: "Takeoff",
+      width: "",
+      height: "",
+      length: "",
+      takeoffType: "straight",
+      trunkConnection: "notched",
+      flange: "sd",
     };
   }
 
@@ -214,47 +467,118 @@ function createEmptyItem(type) {
     length: "",
     offset: "",
     direction: "right",
+    flangeIn: "sd",
+    flangeOut: "sd",
   };
 }
 
-function FittingPreview({ item }) {
-        if (item.type === "straight") {
-        const straightLength =
-          getStraightOrderMode(item) === "trunk" ? TRUNK_PIECE_FEET * 12 : item.length;
-        return (
-            <div className="space-y-3">
-            <StraightDrawing
-                width={item.width}
-                height={item.height}
-                length={straightLength}
-                className="w-full max-w-sm"
-            />
-
-            <StraightFlatPattern
-                width={item.width}
-                height={item.height}
-                length={straightLength}
-                flangeStart={getStraightFlanges(item).start}
-                flangeEnd={getStraightFlanges(item).end}
-                className="w-full"
-            />
-            </div>
-        );
-        }
+function FittingDrawing({ item }) {
+  if (item.type === "straight") {
+    const straightLength =
+      getStraightOrderMode(item) === "trunk"
+        ? TRUNK_PIECE_FEET * 12
+        : item.length;
+    return (
+      <StraightDrawing
+        width={item.width}
+        height={item.height}
+        length={straightLength}
+        className="w-full"
+      />
+    );
+  }
 
   if (item.type === "elbow") {
     return (
-      <div className="space-y-3">
-        <ElbowDrawing
+      <ElbowDrawing
         bendType={getAutoElbowBendType(item.width, item.height)}
         width={item.width}
         height={item.height}
         radius={item.radius}
         angle={item.angle}
-        className="w-full max-w-sm"
-        />
+        className="w-full"
+      />
+    );
+  }
 
-        <ElbowFlatPattern
+  if (item.type === "transition") {
+    return (
+      <TransitionDrawing
+        justification={item.justification}
+        width1={item.width1}
+        height1={item.height1}
+        width2={item.width2}
+        height2={item.height2}
+        length={item.length}
+        outShiftX={item.outShiftX ?? 0}
+        outShiftY={item.outShiftY ?? 0}
+        className="w-full"
+      />
+    );
+  }
+
+  if (item.type === "offset") {
+    return (
+      <OffsetDrawing
+        direction={item.direction}
+        width={item.width}
+        height={item.height}
+        length={item.length}
+        offset={item.offset}
+        className="w-full"
+      />
+    );
+  }
+
+  if (item.type === "takeoff") {
+    return (
+      <TakeoffDrawing
+        width={item.width}
+        height={item.height}
+        length={item.length}
+        takeoffType={item.takeoffType}
+        trunkConnection={item.trunkConnection}
+        flange={item.flange}
+        className="w-full"
+      />
+    );
+  }
+
+  if (item.type === "endcup") {
+    return (
+      <EndCupDrawing
+        width={item.width}
+        height={item.height}
+        flange={item.flange}
+        className="w-full"
+      />
+    );
+  }
+
+  return null;
+}
+
+function FittingFlatPattern({ item }) {
+  if (item.type === "straight") {
+    const straightLength =
+      getStraightOrderMode(item) === "trunk"
+        ? TRUNK_PIECE_FEET * 12
+        : item.length;
+    return (
+      <StraightFlatPattern
+        width={item.width}
+        height={item.height}
+        length={straightLength}
+        flangeStart={getStraightFlanges(item).start}
+        flangeEnd={getStraightFlanges(item).end}
+        className="w-full"
+      />
+    );
+  }
+
+  if (item.type === "elbow") {
+    return (
+      <ElbowFlatPattern
         width={item.width}
         height={item.height}
         radius={item.radius}
@@ -263,81 +587,90 @@ function FittingPreview({ item }) {
         flangeIn={normalizeStraightFlange(item.flangeIn)}
         flangeOut={normalizeStraightFlange(item.flangeOut)}
         className="w-full"
-        />
-      </div>
+      />
     );
   }
 
   if (item.type === "transition") {
     return (
-        <div className="space-y-3">
-        <TransitionDrawing
-            justification={item.justification}
-            width1={item.width1}
-            height1={item.height1}
-            width2={item.width2}
-            height2={item.height2}
-            length={item.length}
-            className="w-full max-w-sm"
-        />
-
-        <TransitionFlatPattern
-            justification={item.justification}
-            width1={item.width1}
-            height1={item.height1}
-            width2={item.width2}
-            height2={item.height2}
-            length={item.length}
-            flangeIn={normalizeStraightFlange(item.flangeIn)}
-            flangeOut={normalizeStraightFlange(item.flangeOut)}
-            className="w-full"
-        />
-        </div>
+      <TransitionFlatPattern
+        justification={item.justification}
+        width1={item.width1}
+        height1={item.height1}
+        width2={item.width2}
+        height2={item.height2}
+        length={item.length}
+        outShiftX={item.outShiftX ?? 0}
+        outShiftY={item.outShiftY ?? 0}
+        flangeIn={normalizeStraightFlange(item.flangeIn)}
+        flangeOut={normalizeStraightFlange(item.flangeOut)}
+        className="w-full"
+      />
     );
   }
 
   if (item.type === "offset") {
     return (
-        <div className="space-y-3">
-        <OffsetDrawing
-            direction={item.direction}
-            width={item.width}
-            height={item.height}
-            length={item.length}
-            offset={item.offset}
-            className="w-full max-w-sm"
-        />
-
-        <OffsetFlatPattern
-            direction={item.direction}
-            width={item.width}
-            height={item.height}
-            length={item.length}
-            offset={item.offset}
-            className="w-full"
-        />
-        </div>
+      <OffsetFlatPattern
+        direction={item.direction}
+        width={item.width}
+        height={item.height}
+        length={item.length}
+        offset={item.offset}
+        flangeIn={normalizeStraightFlange(item.flangeIn)}
+        flangeOut={normalizeStraightFlange(item.flangeOut)}
+        className="w-full"
+      />
     );
   }
 
-    if (item.type === "endcup") {
-        return (
-            <div className="space-y-3">
-            <EndCupDrawing
-                width={item.width}
-                height={item.height}
-            />
+  if (item.type === "takeoff") {
+    return (
+      <TakeoffFlatPattern
+        width={item.width}
+        height={item.height}
+        length={item.length}
+        takeoffType={item.takeoffType}
+        trunkConnection={item.trunkConnection}
+        flange={item.flange}
+        className="w-full"
+      />
+    );
+  }
 
-            <EndCupFlatPattern
-                width={item.width}
-                height={item.height}
-                flange={item.flange}
-            />
-            </div>
-        );
-    }
+  if (item.type === "endcup") {
+    return (
+      <EndCupFlatPattern
+        width={item.width}
+        height={item.height}
+        flange={item.flange}
+      />
+    );
+  }
 
   return null;
+}
+
+function validateTakeoffDimensions(item) {
+  if (item.type !== "takeoff") {
+    return { isValid: true, message: "" };
+  }
+  const width = Number(item.width) || 0;
+  const height = Number(item.height) || 0;
+  const length = Number(item.length) || 0;
+  if (width <= 0 || height <= 0) {
+    return {
+      isValid: false,
+      message: "Enter Takeoff Width and Height greater than 0.",
+    };
+  }
+  if (!Number.isFinite(length) || length <= 0) {
+    return {
+      isValid: false,
+      message: "Enter Takeoff Length greater than 0.",
+    };
+  }
+  return { isValid: true, message: "" };
 }
 
 function validateOffsetDimensions(item) {
@@ -350,6 +683,13 @@ function validateOffsetDimensions(item) {
   const height = Number(item.height) || 0;
   const length = Number(item.length) || 0;
   const offset = Number(item.offset) || 0;
+
+  if (!Number.isFinite(offset) || offset <= 0) {
+    return {
+      isValid: false,
+      message: "Offset must be greater than 0.",
+    };
+  }
 
   if (direction === "right" || direction === "left") {
     if (length < offset + width) {
@@ -413,6 +753,8 @@ function FabricationDrawingForPdf({ item }) {
         width2={item.width2}
         height2={item.height2}
         length={item.length}
+        outShiftX={item.outShiftX ?? 0}
+        outShiftY={item.outShiftY ?? 0}
         flangeIn={normalizeStraightFlange(item.flangeIn)}
         flangeOut={normalizeStraightFlange(item.flangeOut)}
         className="w-[900px]"
@@ -428,6 +770,22 @@ function FabricationDrawingForPdf({ item }) {
         height={item.height}
         length={item.length}
         offset={item.offset}
+        flangeIn={normalizeStraightFlange(item.flangeIn)}
+        flangeOut={normalizeStraightFlange(item.flangeOut)}
+        className="w-[900px]"
+      />
+    );
+  }
+
+  if (item.type === "takeoff") {
+    return (
+      <TakeoffFlatPattern
+        width={item.width}
+        height={item.height}
+        length={item.length}
+        takeoffType={item.takeoffType}
+        trunkConnection={item.trunkConnection}
+        flange={item.flange}
         className="w-[900px]"
       />
     );
@@ -482,16 +840,19 @@ async function renderDrawingToPng(item) {
   return dataUrl;
 }
 
-export default function OrderPage() {
+function OrderPageContent() {
   const params = useParams();
   const router = useRouter();
+  const { user, profile } = useAuthUser();
 
   const projectId = Array.isArray(params.id) ? params.id[0] : params.id;
   const orderId = Array.isArray(params.orderId) ? params.orderId[0] : params.orderId;
+  const isAdmin = profile?.role === "admin";
 
   const [order, setOrder] = useState(null);
   const [isLoadingOrder, setIsLoadingOrder] = useState(true);
   const [orderNotFound, setOrderNotFound] = useState(false);
+  const [orderAccessDenied, setOrderAccessDenied] = useState(false);
   const [notesValue, setNotesValue] = useState("");
   const [isEditingNotes, setIsEditingNotes] = useState(false);
   const [isSavingNotes, setIsSavingNotes] = useState(false);
@@ -502,6 +863,8 @@ export default function OrderPage() {
   const [isSavingItem, setIsSavingItem] = useState(false);
   const [showStatusMenu, setShowStatusMenu] = useState(false);
   const [expandedDrawingId, setExpandedDrawingId] = useState(null);
+  const [expandedFlatPatternId, setExpandedFlatPatternId] = useState(null);
+  const [showItemModalFlatPattern, setShowItemModalFlatPattern] = useState(false);
   const [editingItemId, setEditingItemId] = useState(null);
   const [foremanNameValue, setForemanNameValue] = useState("");
 
@@ -512,6 +875,7 @@ useEffect(() => {
     setOrderNotFound(true);
     return;
   }
+  if (!user?.uid) return;
 
   let isMounted = true;
 
@@ -519,12 +883,25 @@ useEffect(() => {
     try {
       setIsLoadingOrder(true);
       setOrderNotFound(false);
+      setOrderAccessDenied(false);
 
       console.log("Looking for order:", {
         projectId,
         orderId,
         path: `projects/${projectId}/orders/${orderId}`,
       });
+
+      const projectSnap = await getDoc(doc(db, "projects", projectId));
+      if (!isAdmin) {
+        if (!projectSnap.exists() || projectSnap.data().ownerId !== user.uid) {
+          if (!isMounted) return;
+          setOrder(null);
+          setOrderAccessDenied(true);
+          setOrderNotFound(false);
+          setIsLoadingOrder(false);
+          return;
+        }
+      }
 
       const orderRef = doc(db, "projects", projectId, "orders", orderId);
       const docSnap = await getDoc(orderRef);
@@ -570,7 +947,12 @@ useEffect(() => {
       if (!isMounted) return;
 
       setOrder(null);
-      setOrderNotFound(true);
+      if (error?.code === "permission-denied") {
+        setOrderAccessDenied(true);
+        setOrderNotFound(false);
+      } else {
+        setOrderNotFound(true);
+      }
       setIsLoadingOrder(false);
     }
   };
@@ -580,7 +962,7 @@ useEffect(() => {
   return () => {
     isMounted = false;
   };
-}, [projectId, orderId]);
+}, [projectId, orderId, user?.uid, isAdmin]);
 
 
   const items = useMemo(() => {
@@ -681,12 +1063,33 @@ useEffect(() => {
     if (preparedItem.type === "transition") {
       preparedItem.flangeIn = normalizeStraightFlange(preparedItem.flangeIn);
       preparedItem.flangeOut = normalizeStraightFlange(preparedItem.flangeOut);
+      preparedItem.outShiftX = Number(preparedItem.outShiftX) || 0;
+      preparedItem.outShiftY = Number(preparedItem.outShiftY) || 0;
     }
 
     if (preparedItem.type === "elbow") {
       preparedItem.flangeIn = normalizeStraightFlange(preparedItem.flangeIn);
       preparedItem.flangeOut = normalizeStraightFlange(preparedItem.flangeOut);
     }
+
+    if (preparedItem.type === "offset") {
+      preparedItem.flangeIn = normalizeStraightFlange(preparedItem.flangeIn);
+      preparedItem.flangeOut = normalizeStraightFlange(preparedItem.flangeOut);
+    }
+
+    if (preparedItem.type === "takeoff") {
+      preparedItem.takeoffType = normalizeTakeoffType(preparedItem.takeoffType);
+      preparedItem.trunkConnection = normalizeTakeoffConnection(
+        preparedItem.trunkConnection
+      );
+      preparedItem.flange = normalizeStraightFlange(preparedItem.flange);
+    }
+
+  const takeoffValidation = validateTakeoffDimensions(preparedItem);
+  if (!takeoffValidation.isValid) {
+    alert(takeoffValidation.message);
+    return;
+  }
 
   const offsetValidation = validateOffsetDimensions(preparedItem);
 
@@ -733,6 +1136,7 @@ useEffect(() => {
     }));
 
     setShowItemModal(false);
+    setShowItemModalFlatPattern(false);
     setEditingItemId(null);
     setItemType("straight");
     setNewItem(createEmptyItem("straight"));
@@ -793,13 +1197,29 @@ useEffect(() => {
                     flangeEnd: straightFlanges.end,
                 }
                 : {}),
-            ...(item.type === "transition" || item.type === "elbow"
+            ...(item.type === "transition"
+                ? {
+                    outShiftX: item.outShiftX ?? 0,
+                    outShiftY: item.outShiftY ?? 0,
+                }
+                : {}),
+            ...(item.type === "takeoff"
+                ? {
+                    takeoffType: normalizeTakeoffType(item.takeoffType),
+                    trunkConnection: normalizeTakeoffConnection(item.trunkConnection),
+                    flange: normalizeStraightFlange(item.flange),
+                }
+                : {}),
+            ...(item.type === "transition" ||
+            item.type === "elbow" ||
+            item.type === "offset"
                 ? {
                     flangeIn: normalizeStraightFlange(item.flangeIn),
                     flangeOut: normalizeStraightFlange(item.flangeOut),
                 }
                 : {}),
         });
+        setShowItemModalFlatPattern(false);
         setShowItemModal(true);
     };
 
@@ -852,6 +1272,23 @@ if (isLoadingOrder) {
   );
 }
 
+if (orderAccessDenied) {
+  return (
+    <main className="w-full max-w-screen-sm mx-auto px-4 py-4 bg-white text-gray-900 min-h-screen">
+      <button
+        onClick={() => router.push("/")}
+        className="mb-4 text-blue-700 font-medium hover:underline"
+      >
+        ← Back to Projects
+      </button>
+
+      <p className="text-red-700 font-medium">
+        Access denied. You can only view orders from your own projects.
+      </p>
+    </main>
+  );
+}
+
 if (orderNotFound) {
   return (
     <main className="w-full max-w-screen-sm mx-auto px-4 py-4 bg-white text-gray-900 min-h-screen">
@@ -880,7 +1317,7 @@ const handleSaveOrderPdf = async () => {
 
   pdf.setFontSize(11);
   pdf.text(`Date: ${order.date || "-"}`, margin, 28);
-  pdf.text(`Foreman: ${order.foremanName || "-"}`, margin, 35);
+  pdf.text(`Customer: ${order.foremanName || "-"}`, margin, 35);
   pdf.text(`Status: ${order.status || "Active"}`, margin, 42);
 
   const notesText = pdf.splitTextToSize(`Notes: ${order.notes || "-"}`, 180);
@@ -903,9 +1340,11 @@ const handleSaveOrderPdf = async () => {
         : item.type === "transition"
         ? getTransitionDetailsText(item)
         : item.type === "offset"
-        ? `W:${item.width || "-"} H:${item.height || "-"} L:${item.length || "-"} O:${item.offset || "-"} Dir:${item.direction || "-"}`
+        ? getOffsetDetailsText(item)
         : item.type === "endcup"
         ? `W:${item.width || "-"} H:${item.height || "-"}`
+        : item.type === "takeoff"
+        ? getTakeoffDetailsText(item)
         : "-",
     ]),
     styles: { fontSize: 9 },
@@ -972,7 +1411,7 @@ const handleSendOrderEmail = () => {
     [
       `Order: ${order.name || "-"}`,
       `Date: ${order.date || "-"}`,
-      `Foreman: ${order.foremanName || "-"}`,
+      `Customer: ${order.foremanName || "-"}`,
       `Status: ${order.status || "Active"}`,
       "",
       `Notes:`,
@@ -988,7 +1427,9 @@ const handleSendOrderEmail = () => {
             : item.type === "transition"
             ? getTransitionDetailsText(item)
             : item.type === "offset"
-            ? `W:${item.width || "-"} H:${item.height || "-"} L:${item.length || "-"} O:${item.offset || "-"} Dir:${item.direction || "-"}`
+            ? getOffsetDetailsText(item)
+            : item.type === "takeoff"
+            ? getTakeoffDetailsText(item)
             : "-";
 
         return `${index + 1}. ${item.name || item.type || "-"} | Qty: ${
@@ -999,6 +1440,31 @@ const handleSendOrderEmail = () => {
   );
 
   window.location.href = `mailto:?subject=${subject}&body=${body}`;
+};
+
+const handleDownloadOrderExcel = () => {
+  if (!order) return;
+
+  const rows = buildOrderExcelRows(items);
+  const worksheet = XLSX.utils.aoa_to_sheet(rows);
+  worksheet["!cols"] = [
+    { wch: 18 },
+    { wch: 14 },
+    { wch: 8 },
+    { wch: 10 },
+    { wch: 10 },
+    { wch: 10 },
+    { wch: 10 },
+    { wch: 12 },
+    { wch: 12 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 10 },
+  ];
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, "Order");
+  const safeName = (order.name || "order").replace(/[^a-zA-Z0-9_-]+/g, "_");
+  XLSX.writeFile(workbook, `${safeName}.xlsx`);
 };
 
   const currentStraightMode = getStraightOrderMode(newItem);
@@ -1015,7 +1481,6 @@ const handleSendOrderEmail = () => {
       Math.abs(trunkFeetNumber % TRUNK_PIECE_FEET) > 1e-9);
 
   return (
-    <AuthGuard>
         <main className="w-full max-w-screen-sm mx-auto px-4 py-4 bg-white text-gray-900 min-h-screen">      <button
         onClick={() => router.push(`/project/${projectId}`)}
         className="mb-4 text-blue-700 font-medium hover:underline"
@@ -1043,6 +1508,13 @@ const handleSendOrderEmail = () => {
             className="text-sm border border-gray-300 bg-white text-gray-900 px-3 py-2 rounded-lg whitespace-nowrap"
             >
             Send by Email
+            </button>
+
+            <button
+            onClick={handleDownloadOrderExcel}
+            className="text-sm border border-green-600 bg-green-50 text-green-800 hover:bg-green-100 font-medium px-3 py-2 rounded-lg whitespace-nowrap"
+            >
+            Download Excel
             </button>
 
             <Link
@@ -1110,7 +1582,7 @@ const handleSendOrderEmail = () => {
             </p>
 
             <p>
-                <span className="font-semibold">Foreman:</span>{" "}
+                <span className="font-semibold">Customer:</span>{" "}
                 {order.foremanName || "-"}
             </p>    
 
@@ -1179,6 +1651,7 @@ const handleSendOrderEmail = () => {
             setEditingItemId(null);
             setItemType("straight");
             setNewItem(createEmptyItem("straight"));
+            setShowItemModalFlatPattern(false);
             setShowItemModal(true);
         }}
         className="w-full sm:w-auto bg-blue-700 text-white px-5 py-3 rounded-xl mb-6 text-base font-medium"
@@ -1241,12 +1714,6 @@ const handleSendOrderEmail = () => {
                         <div>H: {item.height || "-"}</div>
                         <div>Throat: {item.radius || "-"}</div>
                         <div>Angle: {item.angle || "-"}</div>
-                        <div>
-                            Bend:{" "}
-                            {getAutoElbowBendType(item.width, item.height) === "short"
-                                ? "Short Way"
-                                : "Long Way"}
-                        </div>
                         <div>Qty: {item.quantity || 1}</div>
                         <div className="col-span-full">
                             Flanges — IN: {getStraightFlangeLabel(normalizeStraightFlange(item.flangeIn))} | OUT: {getStraightFlangeLabel(normalizeStraightFlange(item.flangeOut))}
@@ -1262,6 +1729,8 @@ const handleSendOrderEmail = () => {
                         <div>OUT H: {item.height2 || "-"}</div>
                         <div>L: {item.length || "-"}</div>
                         <div>Just: {item.justification || "-"}</div>
+                        <div>Shift X: {item.outShiftX ?? 0}</div>
+                        <div>Shift Y: {item.outShiftY ?? 0}</div>
                         <div>Qty: {item.quantity || 1}</div>
                         <div className="col-span-full">
                             Flanges — IN: {getStraightFlangeLabel(normalizeStraightFlange(item.flangeIn))} | OUT: {getStraightFlangeLabel(normalizeStraightFlange(item.flangeOut))}
@@ -1277,6 +1746,23 @@ const handleSendOrderEmail = () => {
                         <div>Offset: {item.offset || "-"}</div>
                         <div>Dir: {item.direction || "-"}</div>
                         <div>Qty: {item.quantity || 1}</div>
+                        <div className="col-span-full">
+                            Flanges — IN: {getStraightFlangeLabel(normalizeStraightFlange(item.flangeIn))} | OUT: {getStraightFlangeLabel(normalizeStraightFlange(item.flangeOut))}
+                        </div>
+                        </>
+                    )}
+
+                    {item.type === "takeoff" && (
+                        <>
+                        <div>W: {item.width || "-"}</div>
+                        <div>H: {item.height || "-"}</div>
+                        <div>L: {item.length || "-"}</div>
+                        <div>Type: {getTakeoffTypeLabel(item.takeoffType)}</div>
+                        <div>Trunk: {getTakeoffConnectionLabel(item.trunkConnection)}</div>
+                        <div>Qty: {item.quantity || 1}</div>
+                        <div className="col-span-full">
+                            Flange: {getStraightFlangeLabel(normalizeStraightFlange(item.flange))}
+                        </div>
                         </>
                     )}
 
@@ -1301,9 +1787,15 @@ const handleSendOrderEmail = () => {
                     </button>
 
                     <button
-                    onClick={() =>
-                        setExpandedDrawingId((prev) => (prev === item.id ? null : item.id))
-                    }
+                    onClick={() => {
+                        if (expandedDrawingId === item.id) {
+                            setExpandedDrawingId(null);
+                            setExpandedFlatPatternId(null);
+                        } else {
+                            setExpandedDrawingId(item.id);
+                            setExpandedFlatPatternId(null);
+                        }
+                    }}
                     className="text-sm border border-gray-300 bg-white text-gray-900 px-3 py-2 rounded-lg"
                     >
                     Drawing
@@ -1320,7 +1812,26 @@ const handleSendOrderEmail = () => {
 
                 {expandedDrawingId === item.id && (
                 <div className="mt-4 rounded-xl border border-gray-200 bg-gray-50 p-3 overflow-hidden">
-                    <FittingPreview item={item} />
+                    <div className="space-y-3">
+                        <FittingDrawing item={item} />
+                        <div className="flex justify-start">
+                            <button
+                            onClick={() =>
+                                setExpandedFlatPatternId((prev) =>
+                                    prev === item.id ? null : item.id
+                                )
+                            }
+                            className="text-sm border border-gray-300 bg-white text-gray-900 hover:bg-gray-100 px-3 py-2 rounded-lg"
+                            >
+                            {expandedFlatPatternId === item.id
+                                ? "Hide flat pattern"
+                                : "Show flat pattern"}
+                            </button>
+                        </div>
+                        {expandedFlatPatternId === item.id && (
+                            <FittingFlatPattern item={item} />
+                        )}
+                    </div>
                 </div>
                 )}
             </div>
@@ -1347,6 +1858,7 @@ const handleSendOrderEmail = () => {
                         const nextType = e.target.value;
                         setItemType(nextType);
                         setNewItem(createEmptyItem(nextType));
+                        setShowItemModalFlatPattern(false);
                     }}
                     className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg"
                 >
@@ -1355,6 +1867,7 @@ const handleSendOrderEmail = () => {
                   <option value="transition">Transition</option>
                   <option value="offset">Offset</option>
                   <option value="endcup">End Cup</option>
+                  <option value="takeoff">Takeoff</option>
                 </select>
               </div>
 
@@ -1791,6 +2304,38 @@ const handleSendOrderEmail = () => {
                     <option value="bottom-left">Bottom Left</option>
                   </select>
                 </div>
+
+                <div>
+                  <label className="block text-sm font-semibold mb-1 text-gray-900">
+                    OUT Shift X
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    placeholder="0"
+                    value={newItem.outShiftX ?? 0}
+                    onChange={(e) =>
+                      updateNewItemField("outShiftX", e.target.value)
+                    }
+                    className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-sm font-semibold mb-1 text-gray-900">
+                    OUT Shift Y
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    placeholder="0"
+                    value={newItem.outShiftY ?? 0}
+                    onChange={(e) =>
+                      updateNewItemField("outShiftY", e.target.value)
+                    }
+                    className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg"
+                  />
+                </div>
               </div>
             )}
 
@@ -1838,6 +2383,8 @@ const handleSendOrderEmail = () => {
                   </label>
                   <input
                     type="number"
+                    min="0.01"
+                    step="any"
                     value={newItem.offset}
                     onChange={(e) => updateNewItemField("offset", e.target.value)}
                     className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg"
@@ -1859,6 +2406,45 @@ const handleSendOrderEmail = () => {
                     <option value="down">Down</option>
                   </select>
                 </div>
+
+                <div>
+                  <label className="block text-sm font-semibold mb-1 text-gray-900">
+                    IN Flange
+                  </label>
+                  <select
+                    value={normalizeStraightFlange(newItem.flangeIn)}
+                    onChange={(e) =>
+                      updateNewItemField("flangeIn", e.target.value)
+                    }
+                    className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg"
+                  >
+                    {STRAIGHT_FLANGE_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-semibold mb-1 text-gray-900">
+                    OUT Flange
+                  </label>
+                  <select
+                    value={normalizeStraightFlange(newItem.flangeOut)}
+                    onChange={(e) =>
+                      updateNewItemField("flangeOut", e.target.value)
+                    }
+                    className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg"
+                  >
+                    {STRAIGHT_FLANGE_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
                 <div className="sm:col-span-3">
                     <p className="text-sm text-amber-700">
                         {newItem.direction === "right" || newItem.direction === "left"
@@ -1869,55 +2455,168 @@ const handleSendOrderEmail = () => {
               </div>
             )}
 
-            {itemType === "endcup" && (
-            <>
+            {itemType === "takeoff" && (
+              <div className="grid sm:grid-cols-3 gap-3 mb-4">
                 <div>
-                <label className="text-sm text-gray-700">Width (in)</label>
-                <input
+                  <label className="block text-sm font-semibold mb-1 text-gray-900">
+                    Width
+                  </label>
+                  <input
+                    type="number"
+                    value={newItem.width}
+                    onChange={(e) => updateNewItemField("width", e.target.value)}
+                    className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-sm font-semibold mb-1 text-gray-900">
+                    Height
+                  </label>
+                  <input
+                    type="number"
+                    value={newItem.height}
+                    onChange={(e) => updateNewItemField("height", e.target.value)}
+                    className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-sm font-semibold mb-1 text-gray-900">
+                    Length
+                  </label>
+                  <input
+                    type="number"
+                    value={newItem.length}
+                    onChange={(e) => updateNewItemField("length", e.target.value)}
+                    className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-sm font-semibold mb-1 text-gray-900">
+                    Type
+                  </label>
+                  <select
+                    value={normalizeTakeoffType(newItem.takeoffType)}
+                    onChange={(e) =>
+                      updateNewItemField("takeoffType", e.target.value)
+                    }
+                    className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg"
+                  >
+                    <option value="straight">Straight Tap</option>
+                    <option value="shoe">Shoe Tap</option>
+                    <option value="radius">Radius Tap</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-semibold mb-1 text-gray-900">
+                    Trunk Connection
+                  </label>
+                  <select
+                    value={normalizeTakeoffConnection(newItem.trunkConnection)}
+                    onChange={(e) =>
+                      updateNewItemField("trunkConnection", e.target.value)
+                    }
+                    className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg"
+                  >
+                    <option value="notched">Notched Tabs</option>
+                    <option value="flanged">Flanged Tap</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-semibold mb-1 text-gray-900">
+                    Flange
+                  </label>
+                  <select
+                    value={normalizeStraightFlange(newItem.flange)}
+                    onChange={(e) =>
+                      updateNewItemField("flange", e.target.value)
+                    }
+                    className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg"
+                  >
+                    {STRAIGHT_FLANGE_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )}
+
+            {itemType === "endcup" && (
+              <div className="grid sm:grid-cols-3 gap-3 mb-4">
+                <div>
+                  <label className="block text-sm font-semibold mb-1 text-gray-900">
+                    Width (in)
+                  </label>
+                  <input
                     type="number"
                     value={newItem.width || ""}
                     onChange={(e) =>
-                    setNewItem({ ...newItem, width: e.target.value })
+                      setNewItem({ ...newItem, width: e.target.value })
                     }
-                    className="w-full border p-2 rounded-lg"
-                />
+                    className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg"
+                  />
                 </div>
 
                 <div>
-                <label className="text-sm text-gray-700">Height (in)</label>
-                <input
+                  <label className="block text-sm font-semibold mb-1 text-gray-900">
+                    Height (in)
+                  </label>
+                  <input
                     type="number"
                     value={newItem.height || ""}
                     onChange={(e) =>
-                    setNewItem({ ...newItem, height: e.target.value })
+                      setNewItem({ ...newItem, height: e.target.value })
                     }
-                    className="w-full border p-2 rounded-lg"
-                />
+                    className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg"
+                  />
                 </div>
 
                 <div>
-                <label className="text-sm text-gray-700">Flange (in)</label>
-                <input
+                  <label className="block text-sm font-semibold mb-1 text-gray-900">
+                    Flange (in)
+                  </label>
+                  <input
                     type="number"
                     step="0.125"
                     min="0"
                     placeholder="1.0"
                     value={newItem.flange !== undefined ? newItem.flange : "1"}
                     onChange={(e) =>
-                    setNewItem({ ...newItem, flange: e.target.value })
+                      setNewItem({ ...newItem, flange: e.target.value })
                     }
-                    className="w-full border p-2 rounded-lg"
-                />
-                <p className="text-xs text-gray-500 mt-1">
-                  Default: 1.0&quot; with 45° miter notches meeting at corners. Enter 0 for flat plate.
-                </p>
+                    className="w-full border border-gray-300 bg-white text-gray-900 p-3 rounded-lg"
+                  />
                 </div>
-            </>
+              </div>
             )}
 
             <div className="rounded-xl border border-gray-200 bg-gray-50 p-4 mb-4">
               <div className="text-sm font-semibold text-gray-900 mb-3 overflow-hidden">Preview</div>
-              <FittingPreview item={newItem} />
+              <div className="space-y-3">
+                <FittingDrawing item={newItem} />
+                <div className="flex justify-start">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setShowItemModalFlatPattern((prev) => !prev)
+                    }
+                    className="text-sm border border-gray-300 bg-white text-gray-900 hover:bg-gray-100 px-3 py-2 rounded-lg"
+                  >
+                    {showItemModalFlatPattern
+                      ? "Hide flat pattern"
+                      : "Show flat pattern"}
+                  </button>
+                </div>
+                {showItemModalFlatPattern && (
+                  <FittingFlatPattern item={newItem} />
+                )}
+              </div>
             </div>
 
             <div className="flex gap-2">
@@ -1930,7 +2629,10 @@ const handleSendOrderEmail = () => {
               </button>
 
               <button
-                onClick={() => setShowItemModal(false)}
+                onClick={() => {
+                    setShowItemModal(false);
+                    setShowItemModalFlatPattern(false);
+                }}
                 className="flex-1 border border-gray-300 bg-white text-gray-900 px-4 py-3 rounded-lg disabled:opacity-50"
               >
                 Cancel
@@ -1940,6 +2642,13 @@ const handleSendOrderEmail = () => {
         </div>
       )}
     </main>
+  );
+}
+
+export default function OrderPage() {
+  return (
+    <AuthGuard>
+      <OrderPageContent />
     </AuthGuard>
   );
 }

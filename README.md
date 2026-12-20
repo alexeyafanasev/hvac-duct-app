@@ -62,6 +62,15 @@ Administrators can then open **Users** on the main page to:
 
 Regular users have no access to `/admin/users`.
 
+### Projects and orders ownership
+
+New projects are tagged with the creator's `ownerId` (plus `ownerEmail` / `ownerName` for display).
+
+- **Administrators** (`role: "admin"` in `users`) can view and edit all projects, orders and nesting pages.
+- **Regular users** (`role: "user"`) can view and edit only their own projects and the orders/nesting inside them. Opening someone else's project/order link shows an access denied message.
+
+For server-enforced protection (recommended), deploy the rules in `firestore.rules` to Firebase (Console → Firestore Database → Rules, or `firebase deploy --only firestore:rules`). Projects created before ownership was added have no `ownerId`, so they remain visible/editable to administrators only; add an `ownerId` field with the desired user's UID if a regular user needs access to an old project.
+
 ## Learn More
 
 To learn more about Next.js, take a look at the following resources:

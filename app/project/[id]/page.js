@@ -18,7 +18,7 @@ import {
 } from "firebase/firestore";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
-import AuthGuard from "@/components/AuthGuard";
+import AuthGuard, { useAuthUser } from "@/components/AuthGuard";
 
 function getStatusClasses(status) {
   if (status === "Done" || status === "Completed") {
@@ -32,12 +32,18 @@ function getStatusClasses(status) {
   return "bg-blue-100 text-blue-700 border-blue-200";
 }
 
-export default function ProjectPage() {
+function ProjectPageContent() {
   const params = useParams();
   const router = useRouter();
+  const { user, profile } = useAuthUser();
 
   const [project, setProject] = useState(null);
   const [orders, setOrders] = useState([]);
+  const [accessDenied, setAccessDenied] = useState(false);
+
+  const isAdmin = profile?.role === "admin";
+  const canManageProject =
+    !!project && (isAdmin || project.ownerId === user?.uid);
 
   const [showOrderModal, setShowOrderModal] = useState(false);
   const [orderName, setOrderName] = useState("");
@@ -69,7 +75,7 @@ export default function ProjectPage() {
   const [projectDueDateValue, setProjectDueDateValue] = useState("");
 
   const handleArchiveProject = async () => {
-    if (!project) return;
+    if (!project || !canManageProject) return;
 
     const confirmed = window.confirm(
         "Archive this project? It will disappear from the main page."
@@ -117,7 +123,7 @@ export default function ProjectPage() {
 
     autoTable(docPdf, {
         startY: tableStartY,
-        head: [["Order", "Date", "Foreman", "Status", "Items"]],
+        head: [["Order", "Date", "Customer", "Status", "Items"]],
         body: orders.map((order) => [
         order.name || "-",
         order.date || "-",
@@ -164,7 +170,7 @@ export default function ProjectPage() {
         `Orders:`,
         ...orders.map(
             (order, index) =>
-            `${index + 1}. ${order.name || "-"} | Date: ${order.date || "-"} | Foreman: ${
+            `${index + 1}. ${order.name || "-"} | Date: ${order.date || "-"} | Customer: ${
                 order.foremanName || "-"
             } | Status: ${
                 order.status === "Completed" ? "Done" : order.status || "Active"
@@ -177,29 +183,49 @@ export default function ProjectPage() {
   };
 
   useEffect(() => {
-    if (!params.id) return;
+    if (!params.id || !user?.uid) return;
 
     const projectRef = doc(db, "projects", params.id);
 
-    const unsubscribe = onSnapshot(projectRef, (snapshot) => {
-      if (!snapshot.exists()) {
-        setProject(null);
-        return;
+    const unsubscribe = onSnapshot(
+      projectRef,
+      (snapshot) => {
+        if (!snapshot.exists()) {
+          setProject(null);
+          return;
+        }
+
+        const projectData = {
+          id: snapshot.id,
+          ...snapshot.data(),
+        };
+
+        if (!isAdmin && projectData.ownerId !== user.uid) {
+          setAccessDenied(true);
+          setProject(null);
+          setOrders([]);
+          return;
+        }
+
+        setAccessDenied(false);
+        setProject(projectData);
+      },
+      (error) => {
+        console.error("Error subscribing to project:", error);
+        if (error?.code === "permission-denied") {
+          setAccessDenied(true);
+          setProject(null);
+          setOrders([]);
+        }
       }
-
-      const projectData = {
-        id: snapshot.id,
-        ...snapshot.data(),
-      };
-
-      setProject(projectData);
-    });
+    );
 
     return () => unsubscribe();
-  }, [params.id]);
+  }, [params.id, user?.uid, isAdmin]);
 
   useEffect(() => {
-    if (!params.id) return;
+    if (!params.id || !project || accessDenied) return;
+    if (!isAdmin && project.ownerId !== user?.uid) return;
 
     const ordersRef = collection(db, "projects", params.id, "orders");
     const q = query(ordersRef, orderBy("createdAt", "desc"));
@@ -214,7 +240,7 @@ export default function ProjectPage() {
     });
 
     return () => unsubscribe();
-  }, [params.id]);
+  }, [params.id, project?.id, project?.ownerId, user?.uid, isAdmin, accessDenied]);
 
     useEffect(() => {
     if (project) {
@@ -230,7 +256,7 @@ export default function ProjectPage() {
 
 
     const handleSaveProject = async () => {
-    if (!project) return;
+    if (!project || !canManageProject) return;
 
     setIsSavingProject(true);
 
@@ -263,7 +289,7 @@ export default function ProjectPage() {
   
 
   const createOrder = async () => {
-    if (!orderName.trim() || !params.id) return;
+    if (!orderName.trim() || !params.id || !project || !canManageProject) return;
 
     try {
       setIsCreatingOrder(true);
@@ -275,6 +301,7 @@ export default function ProjectPage() {
         notes: orderNotes.trim(),
         status: "Active",
         items: [],
+        ownerId: project.ownerId || user?.uid || "",
         createdAt: serverTimestamp(),
     });
 
@@ -312,7 +339,7 @@ export default function ProjectPage() {
         };
 
         const handleSaveOrderEdit = async () => {
-        if (!params.id || !editingOrderId || !editOrderName.trim()) return;
+        if (!params.id || !editingOrderId || !editOrderName.trim() || !canManageProject) return;
 
         try {
             setIsSavingOrderEdit(true);
@@ -334,7 +361,7 @@ export default function ProjectPage() {
         };
 
         const handleDeleteOrder = async (orderId) => {
-        if (!params.id || !orderId) return;
+        if (!params.id || !orderId || !canManageProject) return;
 
         const targetOrder = orders.find((o) => o.id === orderId);
 
@@ -367,6 +394,23 @@ export default function ProjectPage() {
         }
         };
 
+  if (accessDenied) {
+    return (
+      <main className="w-full max-w-screen-sm mx-auto px-4 py-4 bg-white text-gray-900 min-h-screen">
+        <button
+          onClick={() => router.push("/")}
+          className="mb-4 text-blue-600 font-medium hover:underline"
+        >
+          ← Back to Projects
+        </button>
+
+        <p className="text-red-600 font-medium">
+          Access denied. You can only view your own projects.
+        </p>
+      </main>
+    );
+  }
+
   if (!project) {
     return (
       <main className="w-full max-w-screen-sm mx-auto px-4 py-4 bg-white text-gray-900 min-h-screen">
@@ -383,7 +427,6 @@ export default function ProjectPage() {
   }
 
   return (
-    <AuthGuard>
     <main className="w-full max-w-screen-sm mx-auto px-4 py-4 bg-white text-gray-900 min-h-screen">
       <button
         onClick={() => router.push("/")}
@@ -605,7 +648,7 @@ export default function ProjectPage() {
 
                     <div>
                         <label className="block text-sm font-semibold mb-1 text-gray-900">
-                        Foreman Name
+                        Customer Name
                         </label>
                         <input
                         type="text"
@@ -667,7 +710,7 @@ export default function ProjectPage() {
 
                             {order.foremanName && (
                             <p className="text-gray-700 text-sm">
-                                Foreman: {order.foremanName}
+                                Customer: {order.foremanName}
                             </p>
                             )}
 
@@ -746,11 +789,11 @@ export default function ProjectPage() {
 
             <div className="mb-3">
                 <label className="block text-sm font-semibold mb-1 text-gray-900">
-                    Foreman Name
+                    Customer Name
                 </label>
                 <input
                     type="text"
-                    placeholder="Enter foreman name"
+                    placeholder="Enter customer name"
                     value={foremanName || ""}
                     onChange={(e) => setForemanName(e.target.value)}
                     className="w-full border border-gray-300 bg-white text-gray-900 placeholder-gray-500 p-3 rounded-lg"
@@ -790,6 +833,13 @@ export default function ProjectPage() {
         </div>
       )}
     </main>
+  );
+}
+
+export default function ProjectPage() {
+  return (
+    <AuthGuard>
+      <ProjectPageContent />
     </AuthGuard>
   );
 }

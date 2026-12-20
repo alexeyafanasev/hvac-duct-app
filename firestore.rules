@@ -1,0 +1,62 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDocPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function isActiveUser() {
+      return isSignedIn()
+        && exists(userDocPath(request.auth.uid))
+        && get(userDocPath(request.auth.uid)).data.active != false;
+    }
+
+    function isAdmin() {
+      return isActiveUser()
+        && get(userDocPath(request.auth.uid)).data.role == 'admin';
+    }
+
+    function projectDocPath(projectId) {
+      return /databases/$(database)/documents/projects/$(projectId);
+    }
+
+    // User profiles: each user can read their own profile, admins can read all.
+    // Writes are performed only by server APIs using the Admin SDK.
+    match /users/{userId} {
+      allow read: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow write: if false;
+    }
+
+    // Projects: admins can read/edit everything; regular users can only
+    // read/edit projects they created (ownerId == their uid).
+    match /projects/{projectId} {
+      allow create: if isActiveUser()
+        && request.resource.data.ownerId == request.auth.uid;
+
+      allow read, update, delete: if isActiveUser() && (
+        isAdmin() ||
+        resource.data.ownerId == request.auth.uid
+      );
+
+      // Orders inherit access from their parent project.
+      match /orders/{orderId} {
+        function canAccessProject() {
+          return isActiveUser() && (
+            isAdmin() ||
+            (
+              exists(projectDocPath(projectId)) &&
+              get(projectDocPath(projectId)).data.ownerId == request.auth.uid
+            )
+          );
+        }
+
+        allow read, create, update, delete: if canAccessProject();
+      }
+    }
+  }
+}

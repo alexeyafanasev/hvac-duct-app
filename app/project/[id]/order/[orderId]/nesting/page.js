@@ -5,7 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { doc, getDoc } from "firebase/firestore";
 import { db } from "@/lib/firebase";
-import AuthGuard from "@/components/AuthGuard";
+import AuthGuard, { useAuthUser } from "@/components/AuthGuard";
 import { decomposeItemToCutPieces, round2 } from "@/lib/hvac-geometry";
 import {
   nestPiecesOnSheets,
@@ -43,15 +43,18 @@ function getCleanPartLabel(partName = "") {
   return partName.replace(/\s*\(.*?\)/g, "").trim() || partName;
 }
 
-export default function NestingPage() {
+function NestingPageContent() {
   const params = useParams();
   const router = useRouter();
+  const { user, profile } = useAuthUser();
   const projectId = params.id;
   const orderId = params.orderId;
+  const isAdmin = profile?.role === "admin";
 
   const [order, setOrder] = useState(null);
   const [project, setProject] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [accessDenied, setAccessDenied] = useState(false);
 
   // --- Nesting Parameters (Inches) ---
   const [selectedPreset, setSelectedPreset] = useState('48" × 96" (4×8 ft)');
@@ -78,28 +81,48 @@ export default function NestingPage() {
 
   // Load Order & Project from Firebase
   useEffect(() => {
+    if (!user?.uid) return;
     let isMounted = true;
 
     async function loadData() {
       try {
         setIsLoading(true);
+        setAccessDenied(false);
+
+        // Load Project first so ownership is verified before showing data.
+        const projectRef = doc(db, "projects", projectId);
+        const projectSnap = await getDoc(projectRef);
+        const projectData = projectSnap.exists()
+          ? { id: projectSnap.id, ...projectSnap.data() }
+          : null;
+
+        if (!isAdmin && (!projectData || projectData.ownerId !== user.uid)) {
+          if (isMounted) {
+            setAccessDenied(true);
+            setOrder(null);
+            setProject(null);
+          }
+          return;
+        }
+
         // Load Order
         const orderRef = doc(db, "projects", projectId, "orders", orderId);
         const orderSnap = await getDoc(orderRef);
+        const orderData = orderSnap.exists()
+          ? { id: orderSnap.id, ...orderSnap.data() }
+          : null;
 
-        if (orderSnap.exists()) {
-          const orderData = { id: orderSnap.id, ...orderSnap.data() };
-          if (isMounted) setOrder(orderData);
-        }
-
-        // Load Project
-        const projectRef = doc(db, "projects", projectId);
-        const projectSnap = await getDoc(projectRef);
-        if (projectSnap.exists() && isMounted) {
-          setProject({ id: projectSnap.id, ...projectSnap.data() });
+        if (isMounted) {
+          setProject(projectData);
+          setOrder(orderData);
         }
       } catch (err) {
         console.error("Error loading order for nesting:", err);
+        if (isMounted && err?.code === "permission-denied") {
+          setAccessDenied(true);
+          setOrder(null);
+          setProject(null);
+        }
       } finally {
         if (isMounted) setIsLoading(false);
       }
@@ -110,7 +133,7 @@ export default function NestingPage() {
     return () => {
       isMounted = false;
     };
-  }, [projectId, orderId]);
+  }, [projectId, orderId, user?.uid, isAdmin]);
 
   // Handle Preset Changes
   const handlePresetChange = (label) => {
@@ -220,34 +243,45 @@ export default function NestingPage() {
     setTimeout(() => setCopySuccess(false), 2000);
   };
 
+  if (accessDenied) {
+    return (
+      <main className="w-full max-w-6xl mx-auto px-4 py-8">
+        <p className="text-red-600 font-medium">
+          Access denied. You can only view nesting for your own projects.
+        </p>
+        <Link
+          href="/"
+          className="text-blue-600 hover:underline mt-4 inline-block"
+        >
+          ← Back to Projects
+        </Link>
+      </main>
+    );
+  }
+
   if (isLoading) {
     return (
-      <AuthGuard>
-        <main className="w-full max-w-6xl mx-auto px-4 py-8 text-center text-gray-600">
-          Loading order details...
-        </main>
-      </AuthGuard>
+      <main className="w-full max-w-6xl mx-auto px-4 py-8 text-center text-gray-600">
+        Loading order details...
+      </main>
     );
   }
 
   if (!order) {
     return (
-      <AuthGuard>
-        <main className="w-full max-w-6xl mx-auto px-4 py-8">
-          <p className="text-red-600">Order not found.</p>
-          <Link
-            href={`/project/${projectId}`}
-            className="text-blue-600 hover:underline mt-4 inline-block"
-          >
-            ← Return to Project
-          </Link>
-        </main>
-      </AuthGuard>
+      <main className="w-full max-w-6xl mx-auto px-4 py-8">
+        <p className="text-red-600">Order not found.</p>
+        <Link
+          href={`/project/${projectId}`}
+          className="text-blue-600 hover:underline mt-4 inline-block"
+        >
+          ← Return to Project
+        </Link>
+      </main>
     );
   }
 
   return (
-    <AuthGuard>
       <main className="w-full max-w-7xl mx-auto px-4 py-6 bg-gray-50 min-h-screen text-gray-900">
         {/* Navigation Breadcrumb */}
         <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
@@ -966,6 +1000,13 @@ export default function NestingPage() {
           </div>
         )}
       </main>
+  );
+}
+
+export default function NestingPage() {
+  return (
+    <AuthGuard>
+      <NestingPageContent />
     </AuthGuard>
   );
 }

@@ -15,9 +15,11 @@ export default function AuthGuard({ children }) {
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
+  const [hasMounted, setHasMounted] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
+    setHasMounted(true);
 
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
       if (cancelled) return;
@@ -66,7 +68,7 @@ export default function AuthGuard({ children }) {
     };
   }, []);
 
-  if (checkingAuth) {
+  if (!hasMounted || checkingAuth) {
     return <div className="p-6">Loading...</div>;
   }
 

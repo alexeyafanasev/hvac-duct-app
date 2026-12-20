@@ -10,6 +10,7 @@ import {
   onSnapshot,
   query,
   orderBy,
+  where,
   serverTimestamp,
 } from "firebase/firestore";
 import AuthGuard, { useAuthUser } from "@/components/AuthGuard";
@@ -30,8 +31,22 @@ type Project = {
   itemsCount?: number;
   status?: "Active" | "In Progress" | "Completed" | "Done";
   archived?: boolean;
+  ownerId?: string;
+  ownerEmail?: string;
+  ownerName?: string;
   createdAt?: unknown;
 };
+
+function toMillis(value: unknown): number {
+  if (!value) return 0;
+  const maybe = value as {
+    toMillis?: () => number;
+    seconds?: number;
+  };
+  if (typeof maybe.toMillis === "function") return maybe.toMillis();
+  if (typeof maybe.seconds === "number") return maybe.seconds * 1000;
+  return 0;
+}
 
 function HomeContent() {
   const { user, profile } = useAuthUser();
@@ -51,8 +66,13 @@ function HomeContent() {
   const [showArchived, setShowArchived] = useState(false);
 
   useEffect(() => {
+    if (!user?.uid) return;
+
+    const isAdmin = profile?.role === "admin";
     const projectsRef = collection(db, "projects");
-    const q = query(projectsRef, orderBy("createdAt", "desc"));
+    const q = isAdmin
+      ? query(projectsRef, orderBy("createdAt", "desc"))
+      : query(projectsRef, where("ownerId", "==", user.uid));
 
     const unsubscribe = onSnapshot(q, (snapshot) => {
       const projectList: Project[] = snapshot.docs.map((doc) => ({
@@ -60,18 +80,24 @@ function HomeContent() {
         ...(doc.data() as Omit<Project, "id">),
       }));
 
+      if (!isAdmin) {
+        projectList.sort(
+          (a, b) => toMillis(b.createdAt) - toMillis(a.createdAt)
+        );
+      }
+
       setProjects(projectList);
     });
 
     return () => unsubscribe();
-  }, []);
+  }, [user?.uid, profile?.role]);
 
   const visibleProjects = projects.filter((project) =>
     showArchived ? project.archived : !project.archived
   );
 
   const createProject = async () => {
-    if (!projectName.trim()) return;
+    if (!projectName.trim() || !user) return;
 
     try {
       setIsCreating(true);
@@ -89,6 +115,9 @@ function HomeContent() {
       ordersCount: 0,
       itemsCount: 0,
       archived: false,
+      ownerId: user.uid,
+      ownerEmail: user.email || "",
+      ownerName: profile?.name || "",
       createdAt: serverTimestamp(),
     });
 
@@ -169,6 +198,12 @@ return (
           <Link key={project.id} href={`/project/${project.id}`}>
             <div className="border rounded-xl p-4 shadow-sm hover:bg-gray-50 cursor-pointer">
               <h2 className="text-xl font-semibold">{project.name}</h2>
+
+              {profile?.role === "admin" && (
+                <p className="text-gray-500 text-sm">
+                  Owner: {project.ownerEmail || project.ownerName || "-"}
+                </p>
+              )}
 
               <p className="text-gray-500 text-sm">
                 Date: {project?.date || "-"}
